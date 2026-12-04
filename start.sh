@@ -47,6 +47,12 @@ fi
 [[ "$PORT" =~ ^[0-9]+$ ]] && ((PORT>=1 && PORT<=65535)) || { echo '端口格式不正确'; exit 1; }
 [[ "$TLS" == 0 || "$TLS" == 1 ]] || { echo 'TLS 设置不正确'; exit 1; }
 
+WEB_ARGS=(--host "$HOST" --port "$PORT")
+((TLS)) && WEB_ARGS+=(--tls)
+WEB_OPTIONS="$(app web-options "${WEB_ARGS[@]}")"
+mapfile -t WEB_OPTIONS <<< "$WEB_OPTIONS"
+HOST="${WEB_OPTIONS[0]}" PORT="${WEB_OPTIONS[1]}" TLS="${WEB_OPTIONS[2]}"
+
 if ! flock -n runtime/service.lock true; then
   echo "服务已在运行（PID $(cat runtime/app.pid 2>/dev/null || echo 未知)）。如需重启请先执行 sudo bash stop.sh"
   exit 1
@@ -75,9 +81,16 @@ TLS_ARGS=()
 if ((TLS)); then
   if [[ ! -s config/tls.key || ! -s config/tls.crt ]]; then
     command -v openssl >/dev/null || { echo '生成 HTTPS 证书需要 openssl'; exit 1; }
+    CERT_HOST="$HOST"
+    [[ "$HOST" == 0.0.0.0 ]] && CERT_HOST=localhost
+    CERT_SAN="DNS:$CERT_HOST"
+    if [[ "$CERT_HOST" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+      CERT_SAN="IP:$CERT_HOST"
+    fi
     openssl req -x509 -newkey rsa:3072 -nodes -days 825 \
-      -subj '/CN=UPS-Control-Local' \
-      -keyout config/tls.key -out config/tls.crt >/dev/null 2>&1
+      -subj "/CN=$CERT_HOST" -addext "subjectAltName=$CERT_SAN" \
+      -keyout config/tls.key -out config/tls.crt >/dev/null 2>&1 ||
+      { echo '生成 HTTPS 证书失败，请检查监听地址与 OpenSSL 版本。'; exit 1; }
     chmod 600 config/tls.key
   fi
   TLS_ARGS=(--tls)
@@ -93,7 +106,7 @@ if ((FOREGROUND)); then
 fi
 
 # setsid：脱离当前终端，关闭 SSH/终端窗口后监控继续运行，直到执行 stop.sh。
-setsid /usr/bin/python3 "$PACKAGE_DIR/app.py" --data "$DATA_DIR" serve --host "$HOST" --port "$PORT" "${TLS_ARGS[@]}" \
+setsid /usr/bin/python3 "$PACKAGE_DIR/app.py" --data "$DATA_DIR" serve --host "$HOST" --port "$PORT" "${TLS_ARGS[@]}" --remember \
   </dev/null >/dev/null 2>>logs/service-stderr.log &
 PID=$!
 echo "$PID" > runtime/app.pid
@@ -108,7 +121,6 @@ for _ in $(seq 20); do
     exit 1
   fi
   if ss -Hltn "sport = :$PORT" | grep -q .; then
-    printf 'HOST=%s\nPORT=%s\nTLS=%s\n' "$HOST" "$PORT" "$TLS" > config/run.conf
     PROTO=http
     ((TLS)) && PROTO=https
     printf '已启动（PID %s）：%s://%s:%s\n' "$PID" "$PROTO" "$HOST" "$PORT"

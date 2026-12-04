@@ -1,19 +1,24 @@
 #!/usr/bin/env python3
 import argparse
+import base64
+import binascii
 import csv
 from datetime import datetime
 import fcntl
+import hmac
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 import io
 import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import re
 from pathlib import Path
 import secrets
 import signal
 import socket
 import ssl
+import stat
 import sys
 import threading
 import time
@@ -27,14 +32,73 @@ ROOT = Path(__file__).resolve().parent      # 程序包：代码与网页
 DATA = None                                  # 数据目录：配置与数据，main() 中确定
 
 
+def web_options(data, host, port, tls):
+    path = data / 'config/web.json'
+    if path.is_symlink():
+        raise ValueError('config/web.json 不能是符号链接')
+    try:
+        raw = path.read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return host, port, tls
+    try:
+        cfg = json.loads(raw)
+    except ValueError:
+        raise ValueError('config/web.json 不是合法 JSON') from None
+    if not isinstance(cfg, dict) or set(cfg) != {'mode', 'host', 'port'}:
+        raise ValueError('config/web.json 必须且只能指定 mode、host 和 port')
+    if cfg['mode'] not in ('http', 'https'):
+        raise ValueError('config/web.json 的 mode 必须是 http 或 https')
+    if not isinstance(cfg['host'], str) or not re.fullmatch(r'[a-zA-Z0-9._-]+', cfg['host']):
+        raise ValueError('config/web.json 的 host 必须是 IPv4 地址或主机名')
+    if type(cfg['port']) is not int or not 1 <= cfg['port'] <= 65535:
+        raise ValueError('config/web.json 的 port 必须是 1–65535 的整数')
+    return cfg['host'], cfg['port'], cfg['mode'] == 'https'
+
+
+def https_credentials(package):
+    path = package.parent / 'UPS-Control-password.txt'
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as password_file:
+            info = os.fstat(password_file.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                raise ValueError('UPS-Control-password.txt 必须是由服务账号拥有、权限为 0600 的普通文件')
+            password = password_file.read(1025).rstrip(b'\r\n')
+    except OSError:
+        raise ValueError('HTTPS 无法读取程序目录上一级的 UPS-Control-password.txt') from None
+    if not password or len(password) > 1024 or any(c < 32 or c == 127 for c in password):
+        raise ValueError('UPS-Control-password.txt 必须包含一行非空密码，最多 1024 字节')
+    try:
+        password.decode('utf-8')
+    except UnicodeError:
+        raise ValueError('UPS-Control-password.txt 必须使用 UTF-8') from None
+    return b'admin:' + password
+
+
 class WebServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, address, controller):
+    def __init__(self, address, controller, *, tls_context=None, credentials=None):
+        if (tls_context is None) != (credentials is None):
+            raise ValueError('HTTPS 证书和密码必须同时配置')
         self.controller = controller
-        self.tls = False
-        super().__init__(address, Handler)
+        self.credentials = credentials
+        super().__init__(address, Handler, bind_and_activate=False)
+        try:
+            self.server_bind()
+            if tls_context is not None:
+                self.socket = tls_context.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+            self.server_activate()
+        except (OSError, ValueError):
+            self.server_close()
+            raise
+
+    def get_request(self):
+        connection, address = super().get_request()
+        connection.settimeout(15)
+        return connection, address
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -69,8 +133,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def authorize(self):
+        expected = self.server.credentials
+        if expected is None:
+            return True
+        scheme, _, encoded = self.headers.get('Authorization', '').partition(' ')
+        if scheme.lower() == 'basic':
+            try:
+                supplied = base64.b64decode(encoded, validate=True)
+            except (ValueError, binascii.Error):
+                supplied = b''
+            if hmac.compare_digest(supplied, expected):
+                return True
+        self.send(401, {'error': '请使用管理员密码登录'},
+                  extra={'WWW-Authenticate': 'Basic realm="UPS Control", charset="UTF-8"'})
+        return False
+
     def do_GET(self):
         try:
+            if not self.authorize():
+                return
             path = urlsplit(self.path).path
             static = {'/': ('index.html', 'text/html; charset=utf-8'),
                       '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
@@ -79,7 +161,6 @@ class Handler(BaseHTTPRequestHandler):
             if path in static:
                 name, kind = static[path]
                 return self.send(200, (ROOT / 'web' / name).read_bytes(), kind)
-            # 2.0：网页无需登录、只读。所有设置在服务器上编辑配置文件，重启服务生效。
             q = parse_qs(urlsplit(self.path).query)
             if self.app.closed and path.startswith('/api/'):
                 return self.send(503, {'error': '安全关机：数据库已断开，本机正在关机'})
@@ -139,6 +220,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send(500, {'error': '服务内部错误，详情见数据目录 logs/app.log'})
 
     def do_POST(self):
+        if not self.authorize():
+            return
         self.send(405, {'error': '网页为只读；请在服务器上编辑配置文件后重启服务'}, extra={'Allow': 'GET'})
 
     do_PUT = do_DELETE = do_PATCH = do_POST
@@ -379,7 +462,7 @@ def main():
     parser.add_argument('--data', help='数据目录（默认：程序包旁的 UPS-Control-data，或环境变量 UPS_DATA_DIR）')
     parser.add_argument('command', nargs='?', choices=['serve', 'init', 'prepare', 'data-dir', 'import-old', 'matrix-check',
                                                        'matrix-test', 'matrix-preview', 'plan-check', 'devices-check',
-                                                       'device-shutdown'], default='serve')
+                                                       'device-shutdown', 'web-options'], default='serve')
     parser.add_argument('source', nargs='?', help='import-old：旧版程序目录；device-shutdown：设备名称或 IP')
     parser.add_argument('--yes', action='store_true', help='device-shutdown：不再询问确认')
     parser.add_argument('--no-wait', action='store_true', help='device-shutdown：只执行 bat，不等待确认关机')
@@ -397,6 +480,15 @@ def main():
     if args.command == 'data-dir':
         print(DATA)
         return
+    if args.command in ('serve', 'web-options'):
+        try:
+            args.host, args.port, args.tls = web_options(DATA, args.host, args.port, args.tls)
+            credentials = https_credentials(ROOT) if args.tls else None
+        except (OSError, ValueError) as e:
+            raise SystemExit(str(e)) from None
+        if args.command == 'web-options':
+            print('{}\n{}\n{}'.format(args.host, args.port, int(args.tls)))
+            return
     if args.command == 'import-old':
         if not args.source:
             raise SystemExit('用法：app.py import-old 旧版程序目录')
@@ -444,19 +536,22 @@ def main():
         console.addFilter(ConsoleFilter())
         handlers.append(console)
     logging.basicConfig(level=logging.INFO, handlers=handlers, format='%(asctime)s %(levelname)s %(message)s')
+    server = None
     try:
-        server = WebServer((args.host, args.port), app)
-    except OSError as e:
+        context = None
+        if args.tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(str(DATA / 'config/tls.crt'), str(DATA / 'config/tls.key'))
+        server = WebServer((args.host, args.port), app, tls_context=context, credentials=credentials)
+        if args.remember:
+            layout.write_run_conf(DATA, args.host, server.server_port, args.tls)
+    except (OSError, ValueError) as e:
+        if server is not None:
+            server.server_close()
         app.close()
         drop_pid()
-        raise SystemExit('无法监听 {}:{}：{}'.format(args.host, args.port, e))
-    if args.remember:
-        layout.write_run_conf(DATA, args.host, args.port, args.tls)
-    if args.tls:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(str(DATA / 'config/tls.crt'), str(DATA / 'config/tls.key'))
-        server.socket = context.wrap_socket(server.socket, server_side=True)
-        server.tls = True
+        raise SystemExit('无法启动面板 {}:{}：{}'.format(args.host, args.port, e)) from None
     def stop(signum, frame):
         threading.Thread(target=server.shutdown, daemon=True).start()
     signal.signal(signal.SIGTERM, stop)

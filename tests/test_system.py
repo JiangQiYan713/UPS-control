@@ -425,6 +425,74 @@ class TestSystem(unittest.TestCase):
         finally:
             client.close();server.shutdown();server.server_close();thread.join()
 
+    def test_configured_web_options_and_private_password_file(self):
+        from app import web_options, https_credentials
+        config = self.root / 'config/web.json'
+        self.assertEqual(web_options(self.root, '127.0.0.1', 8765, False),
+                         ('127.0.0.1', 8765, False))
+        config.write_text('{"mode":"https","host":"127.0.0.2","port":9443}')
+        self.assertEqual(web_options(self.root, '127.0.0.1', 8765, False),
+                         ('127.0.0.2', 9443, True))
+        config.write_text('{"mode":"https","host":"127.0.0.2","port":true}')
+        with self.assertRaises(ValueError):
+            web_options(self.root, '127.0.0.1', 8765, False)
+        package = self.root / 'UPS-Control'
+        password = package.parent / 'UPS-Control-password.txt'
+        with self.assertRaises(ValueError):
+            https_credentials(package)
+        password.write_bytes(b'dummy-password\n')
+        password.chmod(0o644)
+        with self.assertRaises(ValueError):
+            https_credentials(package)
+        password.chmod(0o600)
+        self.assertEqual(https_credentials(package), b'admin:dummy-password')
+        real = password.rename(password.with_suffix('.bak'))
+        password.symlink_to(real)
+        with self.assertRaises(ValueError):
+            https_credentials(package)
+
+    @unittest.skipUnless(shutil.which('openssl'), '需要 openssl 来生成临时证书')
+    def test_https_requires_password_for_page_api_and_export(self):
+        import base64
+        from contextlib import closing
+        import ssl
+        import subprocess
+        cert, key = self.root / 'cert.pem', self.root / 'key.pem'
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
+                        '-days', '1', '-subj', '/CN=localhost', '-out', str(cert),
+                        '-keyout', str(key)], check=True, capture_output=True, timeout=15)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+        server = WebServer(('127.0.0.1', 0), self.app, tls_context=context,
+                           credentials=b'admin:dummy-password')
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        trust = ssl.create_default_context(cafile=str(cert))
+        with closing(http.client.HTTPSConnection('localhost', server.server_port, context=trust)) as client:
+            try:
+                for url in ('/', '/app.js', '/api/settings', '/api/export.csv'):
+                    client.request('GET', url)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 401, url)
+                    self.assertTrue(response.getheader('WWW-Authenticate').startswith('Basic '))
+                    response.read()
+                    client.request('GET', url, headers={'Authorization': 'Basic !!!'})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 401, url)
+                    response.read()
+                headers = {'Authorization': 'Basic ' + base64.b64encode(
+                    b'admin:dummy-password').decode('ascii')}
+                for method, url, code in (('GET', '/', 200), ('GET', '/api/settings', 200),
+                                          ('POST', '/api/settings', 405)):
+                    client.request(method, url, headers=headers)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, code, url)
+                    self.assertNotIn(b'dummy-password', response.read())
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
     def test_web_asset_contract_and_python38_syntax(self):
         import ast
         import re

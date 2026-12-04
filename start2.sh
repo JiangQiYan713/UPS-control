@@ -23,9 +23,12 @@ while (($#)); do
   esac
 done
 [[ "$PORT" =~ ^[0-9]+$ ]] && ((PORT>=1 && PORT<=65535)) || { echo '端口格式不正确'; exit 1; }
-if ((!${#FG_ARG[@]})); then
-  source "$PACKAGE_DIR/common.sh"
-  systemd_managed && exec bash "$PACKAGE_DIR/start.sh"
+source "$PACKAGE_DIR/common.sh"
+if [[ -e "$DATA_DIR/config/web.json" || -L "$DATA_DIR/config/web.json" ]]; then
+  exec bash "$PACKAGE_DIR/start.sh" "${FG_ARG[@]}"
+fi
+if ((! ${#FG_ARG[@]})) && systemd_managed; then
+  exec bash "$PACKAGE_DIR/start.sh"
 fi
 
 # 确认本机已经拿到该地址。刚开机时 DHCP 可能还没完成，最多等 60 秒。
@@ -60,5 +63,5 @@ bash "$PACKAGE_DIR/start.sh" --host "$LAN_IP" --port "$PORT" "$TLS_ARG"
 PROTO=https
 [[ "$TLS_ARG" == --no-tls ]] && PROTO=http
 echo "同一局域网的设备请访问：$PROTO://$LAN_IP:$PORT"
-[[ "$PROTO" == https ]] && echo '首次访问会提示证书不受信任（本机自签证书），确认是这台服务器后选择继续访问即可。'
+[[ "$PROTO" == https ]] && echo '请先在客户端配置信任此面板的证书，再输入管理员密码。'
 exit 0

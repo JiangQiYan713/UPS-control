@@ -1,4 +1,30 @@
-# UPS Control Portable 2.4.2
+# UPS Control Portable 2.5.0-rc.1
+
+## 2.5.0-rc.1 面板访问方式
+
+首次启动后，从数据目录的 `config/web.example.json` 复制为 `config/web.json`，按需修改后重启服务：
+
+```json
+{
+  "mode": "https",
+  "host": "127.0.0.1",
+  "port": 8765
+}
+```
+
+- `http` 提供无需登录的只读面板。若要供局域网访问，把 `host` 改成监控机的固定 IPv4 地址。
+- `https` 对页面、API 和 CSV 一律要求浏览器输入用户名 `admin` 与密码，已认证的面板在本预发布中仍为只读。启动前，在 **`UPS-Control/` 的上一级目录** 创建 `UPS-Control-password.txt`，写入一行 UTF-8 密码。文件须由服务账户拥有且权限为 `0600`。使用启动脚本时服务账号为 root。密码文件独立于代码包及数据目录，修改后重启生效。
+- HTTPS 可使用数据目录 `config/tls.crt` 和 `config/tls.key` 下已有的证书和私钥。缺少证书时，启动脚本会生成本地自签名证书。请在输入密码前为客户端配置可信证书，证书须与访问地址匹配。
+- `config/web.json` 存在时，此文件决定唯一的监听地址、端口和协议，优先于命令参数、`start2.sh` 的默认局域网地址和 `run.conf`。缺少该文件时沿用原来的启动参数。旧部署使用 `--tls` 也需要创建密码文件。配置或密码有误时，HTTPS 启动失败。
+
+安装、升级或运行后，可用 `sudo bash status.sh` 查看实际监听地址。在目录结构中，密码文件与 `UPS-Control/` 同级：
+
+```text
+部署目录/
+  UPS-Control/
+  UPS-Control-data/
+  UPS-Control-password.txt
+```
 
 ## 2.4.2 变更：bat 可在 Windows 桌面上前台运行
 
@@ -127,7 +153,7 @@
 4. 安全关机：按 `UPS-Control-data/shutdown/README.md` 填写 `UPS-Control-data/shutdown/shutdown.json`、在每台 Windows 上开启 SSH 并加入本机公钥、放置关机 bat，执行 `sudo python3 app.py devices-check` 检查，再重启服务生效。默认演练。
 5. 通知：按 `UPS-Control-data/botconfig/README.md` 填写 `UPS-Control-data/botconfig/matrix.json`，执行 `sudo python3 app.py matrix-test` 确认能收到消息，再重启服务生效。
 
-若仅本机访问，使用 `sudo bash install.sh`，默认只监听 `http://127.0.0.1:8765`。**网页没有登录**：任何能访问该地址的人都能看到设备列表和事件，但不能修改任何设置或触发任何操作；请只在局域网内开放，不要映射到公网。安装不会调整路由器、防火墙或公网访问策略。
+若仅本机访问，使用 `sudo bash install.sh`，默认只监听 `http://127.0.0.1:8765`。默认 HTTP 无需登录，能查看设备列表和事件。需要限制访问时请配置 HTTPS 密码模式。两个模式均为只读。安装不会调整路由器、防火墙或公网访问策略。
 
 **安装动作：**初始化数据目录 → 在线备份旧数据并导入事件 → 停止旧自定义监视器/执行器 → 再备份并补导入停止前最后一批事件 → 通过 start.sh 首次启动新版 → 检查成功后禁用旧自定义服务的自启动。迁移失败时会停止切换或恢复旧服务。**原文件不删除**，这是为回退保留的原始副本；新版不再把业务数据写入原目录。旧版服务原先 active/enabled 状态会被记录。
 
@@ -148,6 +174,7 @@ UPS-Control-data/               配置与数据（升级不动）
   shutdown/shutdown.json         安全关机设置与设备列表（从 shutdown.example.json 复制）
   shutdown/id_ed25519(.pub)      登录 Windows 设备用的 SSH 密钥（首次启动自动生成）
   shutdown/known_hosts           各设备的 SSH 主机密钥
+  config/web.json               可选的面板协议、监听地址和端口
   config/run.conf               上次成功启动的监听地址/端口/TLS
   botconfig/matrix.json          Matrix 通知配置（含密码，0600；从 matrix.example.json 复制）
   data/ups.sqlite3               新事件、连续采样、邮件队列、脚本任务、审计

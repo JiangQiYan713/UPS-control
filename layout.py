@@ -30,6 +30,7 @@ README = '''UPS Control 配置与数据目录
 升级：sudo bash stop.sh -> 用新 zip 解压覆盖程序目录 -> sudo bash start.sh
 
   config/settings.json      监测参数与邮件（config/run.conf 是上次启动的地址/端口）
+  config/web.json           面板监听与协议（可选，参考 config/web.example.json）
   botconfig/matrix.json     Matrix 通知（参考 botconfig/matrix.example.json）
   shutdown/shutdown.json    安全关机设备列表（参考 shutdown/shutdown.example.json）
   shutdown/id_ed25519*      远程关机用的 SSH 密钥

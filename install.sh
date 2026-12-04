@@ -68,10 +68,8 @@ if ((HAS_SYSTEMD)); then
     systemctl disable "$UNIT" 2>/dev/null || true
   done
 fi
-PROTO=http
-((TLS)) && PROTO=https
-printf '\n安装完成。网页地址：%s://<服务器IP>:%s\n' "$PROTO" "$PORT"
-echo "网页无需登录，只读；配置文件都在 $DATA_DIR：shutdown/shutdown.json（安全关机）、botconfig/matrix.json（通知）。"
+echo '安装完成。实际监听地址请查看 sudo bash status.sh。'
+echo '网页访问方式请查看 config/web.example.json。关机与通知配置见数据目录 shutdown/ 和 botconfig/。'
 echo '默认不开机自启（需要时：sudo bash autostart.sh on）。之后在程序目录执行：sudo bash start.sh 启动 / sudo bash stop.sh 停止 / sudo bash status.sh 查看状态。'
 echo '原 NUT 驱动和 upsd 保持运行；旧自定义服务已停用，原文件保留。'
 echo '安全关机默认为演练（dry-run）；设备与 Windows 配置见 shutdown/README.md，通知见 botconfig/README.md。'
