@@ -39,6 +39,46 @@ class NutdashTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
+    def test_ups_usb_scan_and_duplicate_detection(self):
+        import ups_registration as ups_cli
+        found = ups_cli.parse_usb(
+            '# NUT USB\n[nutdev1]\n driver = "usbhid-ups"\n port = "auto"\n vendorid = "051d"\n'
+            ' productid = "0002"\n serial = "APC.42"\n'
+            '[nutdev2]\n driver = "usbhid-ups"\n port = "auto"\n vendorid = "051d"\n'
+            ' productid = "0002"\n serial = "APC.43"\n')
+        self.assertEqual(len(found), 2)
+        self.assertIn('serial = "APC[.]42"', ups_cli.usb_section('ups-a', found[0], found))
+        with self.assertRaisesRegex(ValueError, '无法区分'):
+            ups_cli.usb_section('ups-a', found[0], [found[0], dict(found[0])])
+
+    def test_ups_usb_registration_rolls_back_nut_configuration(self):
+        import ups_registration as ups_cli
+        config = self.root / 'ups.conf'
+        mode = self.root / 'nut.conf'
+        config.write_text('# existing settings\n')
+        mode.write_text('MODE=none\n')
+        candidate = {'driver': 'usbhid-ups', 'port': 'auto', 'vendorid': '051d'}
+        with patch.object(ups_cli, 'NUT', self.root), patch.object(
+                ups_cli, 'activate_nut', side_effect=ValueError('driver failed')), patch.object(ups_cli, 'best_effort'):
+            with self.assertRaisesRegex(ValueError, 'driver failed'):
+                ups_cli.register_usb('ladis', candidate, [candidate])
+        self.assertEqual(config.read_text(), '# existing settings\n')
+        self.assertEqual(mode.read_text(), 'MODE=none\n')
+
+    def test_ups_register_and_unregister_keep_other_settings(self):
+        import ups_registration as ups_cli
+        args = nutdash.parser().parse_args(['ups', 'regist', 'remote@192.0.2.22'])
+        upsc = SimpleNamespace(returncode=0, stdout='OL\n', stderr='')
+        with patch.object(ups_cli, 'run', return_value=upsc), patch.object(nutdash, 'service_running', return_value=False):
+            self.assertEqual(nutdash.dispatch(self.root, args), 0)
+            path = self.root / 'config/settings.json'
+            self.assertEqual(json.loads(path.read_bytes())['ups'], 'remote@192.0.2.22')
+            self.assertTrue(json.loads(path.read_bytes())['ups_enabled'])
+            args = nutdash.parser().parse_args(['ups', 'unregist', 'confirm'])
+            self.assertEqual(nutdash.dispatch(self.root, args), 0)
+            self.assertFalse(json.loads(path.read_bytes())['ups_enabled'])
+            self.assertEqual(json.loads(path.read_bytes())['ups'], 'remote@192.0.2.22')
+
     def test_start_is_idempotent_and_stop_requires_confirmation(self):
         with patch.object(nutdash, 'service_running', return_value=True), patch.object(nutdash, 'run_script') as script:
             self.assertEqual(nutdash.start(self.root), 0)
@@ -106,7 +146,11 @@ class NutdashTests(unittest.TestCase):
     def test_unique_node_archive_and_signed_update(self):
         args = SimpleNamespace(name='backup-server', ip='192.0.2.21', platform='linux', user='root',
                                port=22, update_url='http://ups.example.org:8765', offline=False, ssh_source=None)
+        private = self.root / plan.KEY_RELATIVE
+        distribution.keypair(private, 'temporary-test-key')
+        private.chmod(0o644)
         distribution.create(PACKAGE, self.root, args)
+        self.assertEqual(private.stat().st_mode & 0o777, 0o600)
         bundle, = (self.root / 'node-export').glob('*.zip')
         config = plan.load_config(self.root)
         self.assertEqual(config['countdown_seconds'], 300)

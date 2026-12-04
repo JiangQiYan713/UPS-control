@@ -28,7 +28,7 @@ from layout import atomic_json
 from laptop_power import LaptopPower
 import plan as planlib
 
-VERSION = '2.5.0-rc.2'
+VERSION = '2.5.0-rc.3'
 LABELS = {'power_on_battery': '市电断开 / 电池供电', 'power_restored': '市电恢复',
           'low_battery': 'UPS 低电量', 'communication_lost': 'UPS 通信中断',
           'communication_restored': 'UPS 通信恢复', 'shutdown_due': '自动关机条件满足（旧版）',
@@ -41,7 +41,7 @@ IDLE = {'state': 'idle'}
 SCRIPT_NAMES = ('on_battery.sh', 'on_restore.sh', 'on_low_battery.sh',
                 'before_shutdown.sh', 'shutdown.sh')
 DEFAULT = {
-    'ups': 'ladis@127.0.0.1', 'upsc_path': '/usr/bin/upsc', 'poll_seconds': 2,
+    'ups': 'ladis@127.0.0.1', 'ups_enabled': True, 'upsc_path': '/usr/bin/upsc', 'poll_seconds': 2,
     'confirm_samples': 2, 'communication_failures': 3, 'retention_days': 90,
     'host_label': socket.gethostname(), 'laptop_power_saver': 'auto',
     'smtp': {'enabled': False, 'host': '', 'port': 465, 'security': 'ssl',
@@ -70,6 +70,8 @@ def validate(cfg):
                         ('communication_failures', 1, 30), ('retention_days', 1, 3650)]:
         if type(cfg[key]) is not int or not lo <= cfg[key] <= hi:
             raise ValueError(key + ' 超出范围')
+    if type(cfg['ups_enabled']) is not bool:
+        raise ValueError('ups_enabled 必须为 true 或 false')
     if not re.fullmatch(r'[A-Za-z0-9_.-]+@(?:[A-Za-z0-9_.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?', cfg['ups']):
         raise ValueError('UPS 名称格式应为 ladis@127.0.0.1')
     if cfg['upsc_path'] != '/usr/bin/upsc':
@@ -195,6 +197,7 @@ class Controller:
         else:
             self.cfg = copy.deepcopy(DEFAULT)
             atomic_json(self.cfg_path, self.cfg)
+        self.cfg.setdefault('ups_enabled', DEFAULT['ups_enabled'])
         self.cfg.setdefault('laptop_power_saver', DEFAULT['laptop_power_saver'])
         validate(self.cfg)
         self.laptop_power = LaptopPower(self.root, self.cfg['laptop_power_saver'])
@@ -202,10 +205,14 @@ class Controller:
         self.stop = threading.Event()
         self.reader = reader or self.read_ups
         self.observed_target = self.store.get('machine_target', self.cfg['ups'])
+        reset_ups = not self.cfg['ups_enabled'] or self.observed_target != self.cfg['ups']
         self.failures = 0
         self.candidate = None
         self.candidate_count = 0
-        self.machine = self.store.get('machine', {'mode': None, 'low': False, 'since': None, 'low_since': None, 'outage': None, 'fired': False, 'comm_lost': False})
+        self.machine = self.new_machine() if reset_ups else self.store.get('machine', self.new_machine())
+        if reset_ups:
+            self.observed_target = self.cfg['ups']
+            self.store.set('machine_target', self.observed_target)
         self.latest = None
         self.threads = []
         self.closed = False
@@ -215,7 +222,7 @@ class Controller:
         self.plan_lock = threading.RLock()
         self.load_matrix()
         self.load_plan()
-        self.plan = self.store.get('plan', dict(IDLE))
+        self.plan = dict(IDLE) if reset_ups else self.store.get('plan', dict(IDLE))
         finished_on_battery = (self.plan.get('finished') and self.plan.get('keep_monitor')
                                and self.machine.get('mode') == 'OB')
         if self.plan['state'] == 'shutdown' and not finished_on_battery:
@@ -229,6 +236,11 @@ class Controller:
             self.machine['mode'] = None
         self.store.set('plan', self.plan)
         self.store.set('machine', self.machine)
+
+    @staticmethod
+    def new_machine():
+        return {'mode': None, 'low': False, 'since': None, 'low_since': None,
+                'outage': None, 'fired': False, 'comm_lost': False}
 
     def load_plan(self):
         """读取 shutdown/shutdown.json；有误时退回演练模式且不关任何设备，监控照常。"""
@@ -265,7 +277,7 @@ class Controller:
     def save_config(self, changes):
         with self.cfg_lock:
             cfg = self.config()
-            for key in ['ups', 'poll_seconds', 'confirm_samples', 'communication_failures', 'retention_days', 'host_label', 'laptop_power_saver']:
+            for key in ['ups', 'ups_enabled', 'poll_seconds', 'confirm_samples', 'communication_failures', 'retention_days', 'host_label', 'laptop_power_saver']:
                 if key in changes:
                     cfg[key] = changes[key]
             for section in ['smtp', 'automation']:
@@ -358,8 +370,7 @@ class Controller:
         cfg = self.config()
         if self.observed_target != cfg['ups']:
             self.observed_target = cfg['ups']
-            self.machine = {'mode': None, 'low': False, 'since': None, 'low_since': None,
-                            'outage': None, 'fired': False, 'comm_lost': False}
+            self.machine = self.new_machine()
             self.candidate = None
             self.candidate_count = 0
             self.failures = 0
@@ -469,12 +480,13 @@ class Controller:
         while not self.stop.is_set():
             started = time.monotonic()
             try:
-                try:
-                    values = self.reader()
-                except Exception as e:
-                    self.observe(error=str(e)[:300])
-                else:
-                    self.observe(values)
+                if self.config()['ups_enabled']:
+                    try:
+                        values = self.reader()
+                    except Exception as e:
+                        self.observe(error=str(e)[:300])
+                    else:
+                        self.observe(values)
                 if time.time() - last_clean > 3600:
                     with self.store.tx() as db:
                         db.execute('DELETE FROM samples WHERE ts<?', (time.time() - self.config()['retention_days'] * 86400,))

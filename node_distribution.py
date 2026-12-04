@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import tempfile
 from urllib.parse import urlsplit
@@ -23,8 +24,18 @@ NAMESPACE = 'nutdash-node-v1'
 def keypair(path, label):
     public = path.with_suffix(path.suffix + '.pub')
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_symlink() or public.is_symlink():
+        raise ValueError('SSH 密钥不能是符号链接：' + str(path))
     if not path.exists() and not public.exists():
         subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-C', label, '-f', str(path)], check=True)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as key_file:
+        info = os.fstat(key_file.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_nlink != 1:
+            raise ValueError('SSH 私钥必须是当前服务账号拥有的普通文件：' + str(path))
+        if stat.S_IMODE(info.st_mode) & 0o077:
+            os.fchmod(key_file.fileno(), 0o600)
+            print('已将本机 SSH 私钥权限收紧为 0600：' + str(path))
     derived = subprocess.check_output(['ssh-keygen', '-y', '-f', str(path)], stdin=subprocess.DEVNULL, text=True)
     supplied = public.read_text(encoding='ascii').strip().split()
     if len(supplied) < 2 or derived.split()[:2] != supplied[:2] or supplied[0] != 'ssh-ed25519':

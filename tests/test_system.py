@@ -408,6 +408,20 @@ class TestSystem(unittest.TestCase):
         self.assertNotIn('PRIVATE', json.dumps(self.app.config(public=True)))
         self.assertNotIn('password_hash', json.dumps(self.app.config(public=True)))
 
+    def test_unregister_stops_polling_and_discards_old_countdown(self):
+        self.confirm(ups('OB'), 100)
+        self.assertEqual(self.app.plan['state'], 'countdown')
+        self.app.save_config({'ups_enabled': False})
+        self.app.close()
+        from unittest.mock import Mock
+        reader = Mock(return_value=ups('OB'))
+        self.app = Controller(self.root, reader=reader)
+        self.assertEqual(self.app.plan, {'state': 'idle'})
+        with patch.object(self.app.stop, 'wait', side_effect=lambda delay: self.app.stop.set()):
+            self.app.poll_loop()
+        reader.assert_not_called()
+        self.assertEqual(self.kinds().count('power_on_battery'), 1)
+
     def test_target_change_does_not_invent_restore_for_other_ups(self):
         self.confirm(ups('OB'), 100)
         self.app.save_config({'ups':'different@127.0.0.1'})

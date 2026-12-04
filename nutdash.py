@@ -20,12 +20,15 @@ from laptop_power import LaptopPower
 import node_distribution
 import plan
 import updates
+import ups_registration
 
 HELP = '''在任意目录运行 nutdash，不带参数时显示本说明。
 运维    status | start | stop [confirm] | reload
 自启    autostart enable | autostart disable [confirm]
 更新    update check | update confirm
 卸载    uninstall [confirm]（保留数据）
+UPS     ups list | ups scan | ups regist [名称@地址] [--name 名称] [--yes]
+        ups unregist [confirm]
 节点    device list | device check <名称>
         device shutdown <名称> [confirm] | device shutdownall [confirm]
         device create <名称> <win/linux/nas> [--ip 地址] [--user 用户]
@@ -47,6 +50,14 @@ def parser():
     autostart.add_parser('enable')
     autostart.add_parser('disable').add_argument('confirm', nargs='?', choices=['confirm'])
     actions.add_parser('update').add_argument('operation', choices=['check', 'confirm'])
+    ups = actions.add_parser('ups').add_subparsers(dest='operation', required=True)
+    for verb in ('list', 'scan'):
+        ups.add_parser(verb)
+    regist = ups.add_parser('regist')
+    regist.add_argument('target', nargs='?', help='已有 NUT UPS 名称或名称@地址')
+    regist.add_argument('--name', help='新 USB UPS 的 NUT 名称')
+    regist.add_argument('--yes', action='store_true', help='接受本机配置变更')
+    ups.add_parser('unregist').add_argument('confirm', nargs='?', choices=['confirm'])
     device = actions.add_parser('device').add_subparsers(dest='operation', required=True)
     for verb in ('list', 'publish'):
         device.add_parser(verb)
@@ -250,6 +261,9 @@ def dispatch(data, args):
         return autostart(data, args)
     if args.action == 'device':
         return device_command(data, args)
+    if args.action == 'ups':
+        return ups_registration.dispatch(data, args, ask, lambda: service_running(data),
+                                         lambda: run_script(data, 'stop.sh') or start(data))
     return updates.monitor_update(PACKAGE, args.operation == 'confirm',
                                   lambda action: run_script(data, action + '.sh'), lambda: service_running(data))
 
@@ -273,10 +287,11 @@ def main():
             os.execv(str(sudo), [str(sudo), '--', '/usr/bin/python3', str(PACKAGE / 'nutdash.py'),
                                  *forwarded, *sys.argv[1:]])
         os.umask(0o077)
-        if args.action != 'status':
-            (data / 'runtime').mkdir(parents=True, exist_ok=True)
-        if args.action == 'status' or (args.action == 'device' and args.operation in ('list', 'check')):
+        if (args.action == 'status'
+                or (args.action == 'device' and args.operation in ('list', 'check'))
+                or (args.action == 'ups' and args.operation in ('list', 'scan'))):
             return dispatch(data, args)
+        (data / 'runtime').mkdir(parents=True, exist_ok=True)
         with (data / 'runtime/nutdash.lock').open('a') as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

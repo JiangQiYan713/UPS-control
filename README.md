@@ -1,4 +1,19 @@
-# UPS Control Portable 2.5.0-rc.2
+# UPS Control Portable 2.5.0-rc.3
+
+## 2.5.0-rc.3 用 nutdash 接入 UPS
+
+| 命令 | 用途 |
+|---|---|
+| `nutdash ups list` | 显示当前监控目标和状态，列出本机 NUT 提供的 UPS。 |
+| `nutdash ups scan` | 用 `nut-scanner -U` 扫描本机 USB。这一步只读。 |
+| `nutdash ups regist` | 交互式选择本机已配置的 UPS，或扫描并配置新 USB UPS。 |
+| `nutdash ups unregist` | 确认后解除监控目标并暂停采集，保留历史数据和 NUT 系统配置。 |
+
+已有远程 NUT 时，运行 `nutdash ups regist 名称@地址`，例如 `nutdash ups regist ladis@192.0.2.30`。命令会先读取 UPS 状态，再保存目标。直接传本地名称时默认使用 `127.0.0.1`。
+
+自动配置 USB 需要本机的 NUT 服务端、`nut-scanner` 和 systemd。若没有现成的 NUT UPS，`regist` 会提示选择 USB UPS 和名称（默认 `ladis`）。确认后新增 NUT 设备段。仅当 NUT 的 MODE 为 `none` 时，改为 `standalone`。本机驱动和服务启动失败，或 UPS 状态读不通时，恢复原配置。NUT 处于 `netclient` 或使用定制配置时，可以先手动配置，再按 `名称@地址` 注册。
+
+注册或注销后，正在运行的 UPS Control 服务会重新加载。停止中的服务保持停止，配置在下次启动时生效。当前只监控一个 UPS。新的目标从新的采样状态开始判断断电事件。
 
 ## 2.5.0-rc.2 全局命令与节点分发
 
