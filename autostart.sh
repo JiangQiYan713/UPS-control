@@ -90,7 +90,7 @@ EOF
     ;;
   status)
     if [[ -f "$UNIT_FILE" ]]; then
-      echo "开机自启：$(systemctl is-enabled "$UNIT" 2>/dev/null || echo 未知)（$(grep -o 'ExecStart=.*' "$UNIT_FILE" | sed 's/ExecStart=//')）"
+      echo "开机自启：$(systemctl is-enabled "$UNIT" 2>/dev/null || true)（$(grep -o 'ExecStart=.*' "$UNIT_FILE" | sed 's/ExecStart=//')）"
       echo "systemd 状态：$(systemctl is-active "$UNIT" 2>/dev/null || true)"
     else
       echo '开机自启：未设置（开启：sudo bash autostart.sh on）'

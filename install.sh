@@ -68,6 +68,7 @@ if ((HAS_SYSTEMD)); then
     systemctl disable "$UNIT" 2>/dev/null || true
   done
 fi
+bash "$PACKAGE_DIR/install-cli.sh" || echo "安装全局 nutdash 入口失败，请检查 /usr/local/bin/nutdash。"
 echo '安装完成。实际监听地址请查看 sudo bash status.sh。'
 echo '网页访问方式请查看 config/web.example.json。关机与通知配置见数据目录 shutdown/ 和 botconfig/。'
 echo '默认不开机自启（需要时：sudo bash autostart.sh on）。之后在程序目录执行：sudo bash start.sh 启动 / sudo bash stop.sh 停止 / sudo bash status.sh 查看状态。'

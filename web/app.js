@@ -8,7 +8,7 @@ const serverNow = () => Date.now()/1000 + clockOffset;
 const span = sec => sec >= 60 && sec % 60 === 0 ? `${sec/60} 分钟` : sec >= 60 ? `${Math.floor(sec/60)} 分 ${sec%60} 秒` : `${sec} 秒`;
 const selfText = st => { const label = selfStates[st?.status] || '—'; return st?.detail && st.detail !== label ? `${label} · ${st.detail}` : label; };
 const mmss = sec => { sec=Math.max(0,Math.ceil(sec)); return `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`; };
-const deviceStates = {pending:['等待开始',''],checking:['检测中',''],sending:['正在执行 bat','warn'],sent:['已执行 bat · 等待关机','warn'],failed:['发送失败 · 重试中','bad'],confirming:['确认离线中','warn'],offline:['已关机',''],timeout:['超时未关机','bad'],'dry-run':['演练 · 未执行','']};
+const deviceStates = {pending:['等待开始',''],checking:['检测中',''],sending:['正在下发关机命令','warn'],sent:['命令已下发 · 等待关机','warn'],failed:['发送失败 · 重试中','bad'],confirming:['确认离线中','warn'],offline:['已关机',''],timeout:['超时未关机','bad'],'dry-run':['演练 · 未执行','']};
 const jobStates = {pending:'等待执行',running:'执行中',done:'成功',failed:'失败','dry-run':'演练 · 未执行',skipped:'已跳过',unknown:'中断 · 结果未知',handed_off:'已交给系统关机（数据库已断开）'};
 const selfStates = {waiting:'等待其他设备关机',notifying:'发送通知',before_shutdown:'执行 before_shutdown.sh',shutting_down:'断开数据库 · 关闭本机',done:'已完成',failed:'失败'};
 async function api(path) {
@@ -63,9 +63,9 @@ function renderStatus(s) {
   $('power-title').textContent=!fresh?'UPS 采样暂不可用':mode==='OB'?'UPS 正在电池供电':mode==='OL'?'市电供电正常':'正在确认供电状态';
   $('power-description').textContent=!fresh?(latest?.error||'后台正在等待有效读数；不会将通信中断当作断电。'):mode==='OB'?`断电检测于 ${when(s.machine.since)} · 已持续 ${Math.max(0,Math.round(s.now-s.machine.since))} 秒`:`最近采样 ${when(latest.ts)} · 状态 ${v['ups.status']||'—'}`;
   for (const [id,key] of [['input-voltage','input.voltage'],['output-voltage','output.voltage'],['load','ups.load'],['charge','battery.charge']]) $(id).textContent=fresh?(v[key]??'—'):'—';
-  $('devices-body').innerHTML = s.plan.devices.length ? s.plan.devices.map(d=>{const pr=d.probe;const st=!d.enabled?badge('已停用'):!pr?badge('检测中'):pr.online?badge('在线'):badge('离线','warn');const ping=pr?`${pr.ping===null?'无 ping':pr.ping?'通':'不通'} / ${pr.ssh_port?'开放':'不通'}`:'—';return `<tr><td>${escape(d.name)}</td><td>${escape(d.ip)}:${d.port}</td><td>${st}</td><td>${escape(ping)}</td><td><code>${escape(d.user)} · ${escape(d.bat)}</code></td></tr>`;}).join('') : '<tr><td colspan="5">尚未配置设备。在数据目录中复制 shutdown/shutdown.example.json 为 shutdown/shutdown.json 并填写，详见数据目录 shutdown/README.md。</td></tr>';
+  $('devices-body').innerHTML = s.plan.devices.length ? s.plan.devices.map(d=>{const pr=d.probe;const st=!d.enabled?badge('已停用'):!pr?badge('检测中'):pr.online?badge('在线'):badge('离线','warn');const ping=pr?`${pr.ping===null?'无 ping':pr.ping?'通':'不通'} / ${pr.ssh_port?'开放':'不通'}`:'—';return `<tr><td>${escape(d.name)}</td><td>${escape(d.ip)}:${d.port}</td><td>${st}</td><td>${escape(ping)}</td><td><code>${escape(d.user)} · ${escape(d.bat || d.platform)}</code></td></tr>`;}).join('') : '<tr><td colspan="5">尚未配置设备。在数据目录中复制 shutdown/shutdown.example.json 为 shutdown/shutdown.json 并填写，详见数据目录 shutdown/README.md。</td></tr>';
   const threadText=Object.entries(s.threads).filter(([k])=>!k.startsWith('device-')).map(([k,v])=>`${k}: ${v?'运行':'停止'}`).join(' / ');
-  definition('health',[['NUT 目标',settings?.ups||'—'],['执行模式',s.mode==='live'?'实际执行':'演练 · 不执行 bat 和关机'],['后台任务',threadText],['低电量标志',s.machine.low?'LB':'未触发']]);
+  definition('health',[['NUT 目标',settings?.ups||'—'],['执行模式',s.mode==='live'?'实际执行':'演练 · 不执行 bat 和关机'],['后台任务',threadText],['低电量标志',s.machine.low?'LB':'未触发'],['笔记本节电',s.laptop_power?.power_saver?'节电中':s.laptop_power?.enabled?'待命':'—']]);
   const counts=Object.fromEntries(s.mail.map(r=>[r.status,r.count]));
   const mx=s.matrix||{};
   definition('mail-health',[['Matrix 通知',mx.error?'配置错误：'+mx.error:mx.enabled?'已启用 · '+mx.room:'未配置 / 未启用'],['邮件通知',settings?.smtp.enabled?'已启用':'未配置 / 未启用'],['等待 / 重试',counts.pending||0],['已发送',counts.sent||0]]);

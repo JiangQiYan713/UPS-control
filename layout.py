@@ -9,6 +9,7 @@
 程序包里的 templates/ 只是模板：首次启动时复制到数据目录，之后以数据目录里的文件为准。
 """
 import fcntl
+import json
 import os
 from pathlib import Path
 import shutil
@@ -161,6 +162,17 @@ def prepare(data, package=PACKAGE):
                 notes.append('提示：发现旧版程序目录 {}（数据在包内）。如需沿用其配置和历史数据，请先在那里停止服务，'
                              '然后执行 sudo bash import-old.sh {}'.format(sibling, sibling))
     return notes
+
+
+def atomic_json(path, value):
+    path = Path(path)
+    temp = path.with_name(path.name + '.tmp')
+    with open(temp, 'w', encoding='utf-8') as f:
+        os.chmod(temp, 0o600)
+        json.dump(value, f, ensure_ascii=False, indent=2)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp, path)
 
 
 def write_run_conf(data, host, port, tls):

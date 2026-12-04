@@ -97,6 +97,55 @@ class TestSystem(unittest.TestCase):
         for name in ['before_shutdown.sh', 'shutdown.sh']:
             (self.root / 'scripts' / name).write_text('echo {} >> "{}"\n'.format(name, self.root / 'ran.txt'))
 
+    def test_laptop_switches_on_confirmed_outage_and_restores_after_restart(self):
+        from laptop_power import LaptopPower, STATE
+        current = 'balanced'
+        changes = []
+
+        def profile(_, *args):
+            nonlocal current
+            if args == ('get',):
+                return current
+            changes.append(args[1])
+            current = args[1]
+
+        with patch.object(LaptopPower, 'profile', profile):
+            self.app.laptop_power = LaptopPower(self.root, 'enabled')
+            self.app.observe(ups('OB'), now=100)
+            self.assertEqual(changes, [])
+            self.app.observe(ups('OB'), now=102)
+            self.assertEqual(changes, ['power-saver'])
+            self.assertTrue((self.root / STATE).is_file())
+            self.app.observe(error='UPS connection lost', now=104)
+            self.assertEqual(changes, ['power-saver'])
+            self.app.close()
+            self.app = Controller(self.root, reader=lambda: ups('OL'))
+            self.app.observe(ups('OL'), now=106)
+            self.assertEqual(changes, ['power-saver'])
+            self.app.observe(ups('OL'), now=108)
+            self.assertEqual(changes, ['power-saver', 'balanced'])
+            self.assertFalse((self.root / STATE).exists())
+
+    def test_laptop_live_shutdown_keeps_monitoring_and_finishes_outage(self):
+        from laptop_power import LaptopPower
+        self.with_plan(mode='live', countdown_seconds=10)
+        self.app.laptop_power = LaptopPower(self.root, 'enabled')
+        with patch('laptop_power.LaptopPower.profile', return_value='power-saver'), patch.object(
+                self.app, 'poweroff_host') as poweroff, patch.object(self.app, 'run_script_now') as scripts:
+            self.confirm(ups('OB'), 100)
+            self.app.observe(ups('OB'), now=120)
+            self.wait_plan(lambda p: p.get('self', {}).get('status') == 'done')
+            poweroff.assert_not_called()
+            scripts.assert_not_called()
+            self.assertFalse(self.app.closed)
+            self.assertTrue(self.app.plan['keep_monitor'])
+            self.app.close()
+            self.app = Controller(self.root, reader=lambda: ups('OL'))
+            self.assertTrue(self.app.plan['keep_monitor'])
+            self.confirm(ups('OL'), 140)
+            self.assertEqual(self.app.plan, {'state': 'idle'})
+            self.assertIn('power_restored', self.kinds())
+
     def test_power_restored_within_countdown_cancels(self):
         self.with_plan(countdown_seconds=300)
         self.confirm(ups(), 0)
@@ -457,6 +506,9 @@ class TestSystem(unittest.TestCase):
         from contextlib import closing
         import ssl
         import subprocess
+        from node_distribution import UPDATE_FILE, update_token
+        token = update_token(self.root)
+        (self.root / UPDATE_FILE).write_bytes(b'{"signed":"fixture"}')
         cert, key = self.root / 'cert.pem', self.root / 'key.pem'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
                         '-days', '1', '-subj', '/CN=localhost', '-out', str(cert),
@@ -470,7 +522,7 @@ class TestSystem(unittest.TestCase):
         trust = ssl.create_default_context(cafile=str(cert))
         with closing(http.client.HTTPSConnection('localhost', server.server_port, context=trust)) as client:
             try:
-                for url in ('/', '/app.js', '/api/settings', '/api/export.csv'):
+                for url in ('/', '/app.js', '/api/settings', '/api/export.csv', '/node-updates/current.json'):
                     client.request('GET', url)
                     response = client.getresponse()
                     self.assertEqual(response.status, 401, url)
@@ -480,6 +532,12 @@ class TestSystem(unittest.TestCase):
                     response = client.getresponse()
                     self.assertEqual(response.status, 401, url)
                     response.read()
+                bearer = {'Authorization': 'Bearer ' + token}
+                for url, code in (('/node-updates/current.json', 200), ('/api/settings', 401)):
+                    client.request('GET', url, headers=bearer)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, code, url)
+                    self.assertNotIn(token.encode(), response.read())
                 headers = {'Authorization': 'Basic ' + base64.b64encode(
                     b'admin:dummy-password').decode('ascii')}
                 for method, url, code in (('GET', '/', 200), ('GET', '/api/settings', 200),

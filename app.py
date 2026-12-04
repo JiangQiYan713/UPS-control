@@ -26,6 +26,7 @@ from urllib.parse import urlsplit, parse_qs
 
 from core import Controller, SCRIPT_NAMES, LABELS, utc
 import layout
+from node_distribution import UPDATE_FILE, UPDATE_TOKEN
 import plan as planlib
 
 ROOT = Path(__file__).resolve().parent      # 程序包：代码与网页
@@ -149,11 +150,31 @@ class Handler(BaseHTTPRequestHandler):
                   extra={'WWW-Authenticate': 'Basic realm="UPS Control", charset="UTF-8"'})
         return False
 
+    def authorize_node_update(self):
+        if self.server.credentials is None:
+            return True
+        supplied = self.headers.get('Authorization', '')
+        if supplied.startswith('Bearer '):
+            try:
+                expected = (self.app.root / UPDATE_TOKEN).read_bytes()
+            except FileNotFoundError:
+                expected = b''
+            if expected and hmac.compare_digest(supplied[7:].encode('utf-8'), expected):
+                return True
+        return self.authorize()
+
     def do_GET(self):
         try:
+            path = urlsplit(self.path).path
+            if path == '/node-updates/current.json':
+                if not self.authorize_node_update():
+                    return
+                published = self.app.root / UPDATE_FILE
+                if published.is_file() and not published.is_symlink():
+                    return self.send(200, published.read_bytes())
+                return self.send(404, {'error': '未发布节点版本'})
             if not self.authorize():
                 return
-            path = urlsplit(self.path).path
             static = {'/': ('index.html', 'text/html; charset=utf-8'),
                       '/app.js': ('app.js', 'text/javascript; charset=utf-8'),
                       '/style.css': ('style.css', 'text/css; charset=utf-8'),
@@ -324,8 +345,11 @@ def plan_command(connect):
             print('  -> 无法连接 SSH，请检查设备是否开机、OpenSSH Server 是否启动、防火墙是否放行 {} 端口'.format(d['port']))
             bad += 1
             continue
-        rc, text = planlib.run_remote(DATA, d, 'cmd /c dir /b "{}"'.format(d['bat']), 20)
-        if rc == 0:
+        rc, text = planlib.check_device(DATA, d)
+        if 'node_id' in d:
+            print('  节点检查：' + (text or '无响应'))
+            bad += rc != 0
+        elif rc == 0:
             print('  SSH 免密登录：成功；bat 文件存在：{}'.format(d['bat']))
             if d['foreground']:
                 desk, _ = planlib.logged_in(DATA, d)
@@ -366,8 +390,11 @@ def device_shutdown(target, yes=False, wait=True):
         return 2
     d = found[0]
     print('设备：{}  {}  用户 {}  端口 {}{}'.format(d['name'], d['ip'], d['user'], d['port'], '' if d['enabled'] else '  （在配置中已停用，仍按要求执行）'))
-    print('bat：{}（{}）'.format(d['bat'], '前台：已登录桌面时在桌面上显示窗口' if d['foreground'] else '后台执行，看不到窗口'))
-    print('将真的执行该 bat（不论 shutdown.json 是 dry-run 还是 live）；{}。'.format(
+    if 'node_id' in d:
+        print('节点：{} / {}'.format(d['platform'], d['node_id']))
+    else:
+        print('bat：{}（{}）'.format(d['bat'], '前台：已登录桌面时在桌面上显示窗口' if d['foreground'] else '后台执行，看不到窗口'))
+    print('将真的执行关机（不论 shutdown.json 是 dry-run 还是 live）；{}。'.format(
         '然后最多等待 {} 秒确认关机'.format(cfg['device_wait_seconds']) if wait else '执行后不等待关机'))
     if not yes:
         try:
@@ -385,7 +412,7 @@ def device_shutdown(target, yes=False, wait=True):
         with open(log, 'a', encoding='utf-8') as f:
             f.write('{} {} {}\n'.format(time.strftime('%Y-%m-%d'), d['name'], line))
     if not wait:
-        update('sending', '正在执行关机 bat')
+        update('sending', '正在下发关机命令')
         sent, detail = planlib.send_shutdown(DATA, cfg, d)
         update('sent' if sent else 'failed', detail)
         return 0 if sent else 1

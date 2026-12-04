@@ -7,5 +7,5 @@ export TMPDIR="$(mktemp -d)"
 trap 'rm -rf "$TMPDIR"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 python3 -m unittest discover -s tests -v
-bash -n autostart.sh install.sh start.sh start2.sh stop.sh status.sh uninstall.sh import-old.sh common.sh templates/scripts/*.sh
+bash -n autostart.sh install.sh start.sh start2.sh stop.sh status.sh uninstall.sh import-old.sh common.sh install-cli.sh templates/scripts/*.sh
 echo '测试通过。测试使用临时数据、模拟 UPS 和模拟 SMTP，不向外发送邮件，不执行真实关机。'

@@ -24,13 +24,15 @@ from datetime import datetime, timezone
 from email.message import EmailMessage
 
 import matrix
+from layout import atomic_json
+from laptop_power import LaptopPower
 import plan as planlib
 
-VERSION = '2.5.0-rc.1'
+VERSION = '2.5.0-rc.2'
 LABELS = {'power_on_battery': '市电断开 / 电池供电', 'power_restored': '市电恢复',
           'low_battery': 'UPS 低电量', 'communication_lost': 'UPS 通信中断',
           'communication_restored': 'UPS 通信恢复', 'shutdown_due': '自动关机条件满足（旧版）',
-          'safe_shutdown_started': '进入安全关机', 'safe_shutdown_finished': '其他设备已关机，服务器开始关机',
+          'safe_shutdown_started': '进入安全关机', 'safe_shutdown_finished': '负载节点关机流程结束',
           'safe_shutdown_interrupted': '安全关机流程被中断',
           'automation_result': '自动化执行结果', 'service_started': '监测服务启动',
           'mail_test': '邮件配置测试'}
@@ -41,7 +43,7 @@ SCRIPT_NAMES = ('on_battery.sh', 'on_restore.sh', 'on_low_battery.sh',
 DEFAULT = {
     'ups': 'ladis@127.0.0.1', 'upsc_path': '/usr/bin/upsc', 'poll_seconds': 2,
     'confirm_samples': 2, 'communication_failures': 3, 'retention_days': 90,
-    'host_label': socket.gethostname(),
+    'host_label': socket.gethostname(), 'laptop_power_saver': 'auto',
     'smtp': {'enabled': False, 'host': '', 'port': 465, 'security': 'ssl',
              'username': '', 'password': '', 'sender': '', 'recipients': []},
     'automation': {'mode': 'dry-run', 'shutdown_after_seconds': 600,
@@ -53,17 +55,6 @@ DEFAULT = {
 
 def utc(ts=None):
     return datetime.fromtimestamp(time.time() if ts is None else ts, timezone.utc).isoformat(timespec='seconds')
-
-
-def atomic_json(path, value):
-    path = Path(path)
-    temp = path.with_name(path.name + '.tmp')
-    with open(temp, 'w', encoding='utf-8') as f:
-        os.chmod(temp, 0o600)
-        json.dump(value, f, ensure_ascii=False, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    os.replace(temp, path)
 
 
 def email_address(value):
@@ -85,6 +76,8 @@ def validate(cfg):
         raise ValueError('upsc_path 固定为 /usr/bin/upsc')
     if not isinstance(cfg['host_label'], str) or not 1 <= len(cfg['host_label']) <= 120 or any(ord(c) < 32 for c in cfg['host_label']):
         raise ValueError('主机名称格式不正确')
+    if cfg['laptop_power_saver'] not in ('auto', 'enabled', 'disabled'):
+        raise ValueError('laptop_power_saver 必须是 auto、enabled 或 disabled')
     smtp = cfg['smtp']
     if type(smtp['enabled']) is not bool or smtp['security'] not in ('ssl', 'starttls'):
         raise ValueError('SMTP 必须使用 SSL 或 STARTTLS')
@@ -202,7 +195,9 @@ class Controller:
         else:
             self.cfg = copy.deepcopy(DEFAULT)
             atomic_json(self.cfg_path, self.cfg)
+        self.cfg.setdefault('laptop_power_saver', DEFAULT['laptop_power_saver'])
         validate(self.cfg)
+        self.laptop_power = LaptopPower(self.root, self.cfg['laptop_power_saver'])
         self.store = Store(self.root / 'data/ups.sqlite3')
         self.stop = threading.Event()
         self.reader = reader or self.read_ups
@@ -221,13 +216,15 @@ class Controller:
         self.load_matrix()
         self.load_plan()
         self.plan = self.store.get('plan', dict(IDLE))
-        if self.plan['state'] == 'shutdown':
+        finished_on_battery = (self.plan.get('finished') and self.plan.get('keep_monitor')
+                               and self.machine.get('mode') == 'OB')
+        if self.plan['state'] == 'shutdown' and not finished_on_battery:
             if not self.plan.get('finished'):
                 # 服务被停止/重启时不自动续跑安全关机（避免来电重启后又把刚开机的设备关掉）。
                 self.record('safe_shutdown_interrupted', {'started': self.plan.get('started'),
                             'devices': {k: v.get('status') for k, v in self.plan.get('devices', {}).items()}})
             self.plan = dict(IDLE)
-        if self.plan['state'] != 'countdown' and self.machine.get('mode') == 'OB':
+        if self.plan['state'] != 'countdown' and self.machine.get('mode') == 'OB' and not finished_on_battery:
             # 没有进行中的倒计时却记录为电池供电：重新确认，确认断电后会重新开始倒计时。
             self.machine['mode'] = None
         self.store.set('plan', self.plan)
@@ -268,7 +265,7 @@ class Controller:
     def save_config(self, changes):
         with self.cfg_lock:
             cfg = self.config()
-            for key in ['ups', 'poll_seconds', 'confirm_samples', 'communication_failures', 'retention_days', 'host_label']:
+            for key in ['ups', 'poll_seconds', 'confirm_samples', 'communication_failures', 'retention_days', 'host_label', 'laptop_power_saver']:
                 if key in changes:
                     cfg[key] = changes[key]
             for section in ['smtp', 'automation']:
@@ -335,7 +332,7 @@ class Controller:
         try:
             # State, event, recipient tasks, and script snapshots commit as one durable transition.
             with self.store.tx():
-                self._observe(values, error, now)
+                confirmed = self._observe(values, error, now)
                 with self.plan_lock:
                     snapshot = copy.deepcopy(self.plan)
                 self.store.set('plan', snapshot)
@@ -352,6 +349,9 @@ class Controller:
             thread = threading.Thread(target=self.run_sequence, name='safe-shutdown', daemon=True)
             thread.start()
             self.threads.append(thread)
+
+        if confirmed:
+            self.laptop_power.reconcile(confirmed, self.observed_target)
 
     def _observe(self, values=None, error=None, now=None):
         now = time.time() if now is None else now
@@ -419,8 +419,8 @@ class Controller:
                         if state == 'countdown':
                             note = '断电倒计时已取消'
                             self.plan = dict(IDLE)
-                        elif state == 'shutdown' and self.plan.get('finished') and self.plan.get('dry_run'):
-                            note = '安全关机演练已结束'
+                        elif state == 'shutdown' and self.plan.get('finished') and (self.plan.get('dry_run') or self.plan.get('keep_monitor')):
+                            note = '安全关机演练已结束' if self.plan.get('dry_run') else '负载关机流程已结束，监控持续运行'
                             self.plan = dict(IDLE)
                         elif state == 'shutdown':
                             note = '安全关机正在进行，不因恢复供电而中止'
@@ -439,6 +439,7 @@ class Controller:
         self.machine['low'] = low and mode == 'OB'
         self.plan_tick(values, now)
         self.store.set('machine', self.machine)
+        return mode
 
     def plan_tick(self, values, now):
         """倒计时到点，或倒计时中 UPS 报告低电量：进入安全关机。在采样事务内调用。"""
@@ -728,6 +729,16 @@ class Controller:
             while time.monotonic() < limit and not self.stop.is_set() and self.store.rows(
                     "SELECT 1 FROM deliveries WHERE event_id=? AND status='pending' LIMIT 1", (finished_event,)):
                 self.stop.wait(1)
+            if not dry and self.laptop_power.enabled:
+                with self.store.tx():
+                    with self.plan_lock:
+                        if self.machine.get('mode') == 'OL':
+                            self.plan = dict(IDLE)
+                        else:
+                            self.plan.update(finished=True, finished_at=time.time(), keep_monitor=True)
+                            self.plan['self'] = {'status': 'done', 'detail': '节点关机流程已结束，监控机继续运行'}
+                        self.store.set('plan', self.plan)
+                return
             mode = 'dry-run' if dry else 'live'
             self._set_self('before_shutdown', '执行 before_shutdown.sh')
             status, result = self.run_script_now('before_shutdown.sh', event_id, mode)
@@ -816,7 +827,7 @@ class Controller:
                 'mode': 'dry-run' if self.plan_error else cfg['mode'],
                 'countdown_seconds': cfg['countdown_seconds'], 'device_wait_seconds': cfg['device_wait_seconds'],
                 'low_battery_immediate': cfg['low_battery_immediate'],
-                'devices': [dict(name=d['name'], ip=d['ip'], user=d['user'], bat=d['bat'], port=d['port'],
+                'devices': [dict(name=d['name'], ip=d['ip'], user=d['user'], bat=d['bat'], platform=d.get('platform', 'win'), port=d['port'],
                                  enabled=d['enabled'], foreground=d['foreground'], probe=self.device_status.get(d['name'])) for d in cfg['devices']]}
 
     def status(self):
@@ -826,6 +837,8 @@ class Controller:
                 'mail': [] if self.closed else self.store.rows('SELECT status,COUNT(*) AS count FROM deliveries GROUP BY status'),
                 'matrix': {'enabled': bool(self.matrix_cfg), 'room': self.matrix_cfg['room'] if self.matrix_cfg else None,
                            'error': self.matrix_error},
+                'laptop_power': {'enabled': self.laptop_power.enabled,
+                                 'power_saver': self.laptop_power.applied},
                 'threads': {t.name: t.is_alive() for t in self.threads}}
 
     def close(self):

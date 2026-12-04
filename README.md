@@ -1,4 +1,31 @@
-# UPS Control Portable 2.5.0-rc.1
+# UPS Control Portable 2.5.0-rc.2
+
+## 2.5.0-rc.2 全局命令与节点分发
+
+新安装会将 `nutdash` 链接到 `/usr/local/bin`。已有部署升级后，执行一次 `sudo bash install-cli.sh`。在任何目录执行 `nutdash` 可查看用法。监控服务目录应由管理员管理。运维命令需要管理员权限。普通账户运行时，`nutdash` 会调用系统 sudo；看帮助和检查更新可直接执行。自定义数据目录可在子命令前用 `--data /绝对路径` 指定。
+
+- `nutdash start` 在服务已运行时直接返回。`reload` 停止再启动，重新读取配置。`autostart disable [confirm]` 只关闭开机自启；`stop [confirm]` 才停止运行中的监控服务。
+- `device check` 仅检查连接。`device shutdown` 和 `device shutdownall` 会真的执行节点关机，即使配置为演练。批量命令只处理已启用节点，并不会关监控机。省略 `confirm` 时需要交互确认。
+- `nutdash update check` 查询 GitHub Releases；正式版本只追踪正式版，RC 可接收更新的 RC 或正式版。`sudo nutdash update confirm` 仅接收带 GitHub SHA-256 的官方部署 ZIP，校验清单后停止服务、切换程序目录并重启，启动失败时恢复旧程序。备份路径会打印出来。ZIP 方式安装才支持此命令，数据目录和外置密码保留。
+- 关机倒计时默认仍是 300 秒，节点等待默认 600 秒。请在实际 UPS 续航和业务关机耗时确认后再调整现场配置。
+
+### 卸载和笔记本节电
+
+- `nutdash uninstall` 会提示输入 `confirm`，也可以直接运行 `nutdash uninstall confirm`。卸载停止监控，移除该部署的开机自启和全局命令入口，清理通过安装清单校验的程序文件。配置、数据库、日志、密钥、节点包、外置 HTTPS 密码和本地自定义文件保留。Git 工作区保留源文件。
+- 默认 `laptop_power_saver` 为 `auto`，检测到 Linux 内置电池时启用。也可以在 `UPS-Control-data/config/settings.json` 中设为 `enabled` 或 `disabled`，重启后生效。
+- UPS 确认进入电池供电（`OB`）时，通过 Linux `powerprofilesctl` 切换到 `power-saver`。确认市电恢复（`OL`）后恢复此前的配置。短暂失联时继续保持节电。该功能独立于负载关机的倒计时、低电量阈值和演练模式。
+- 启用笔记本模式时，实际执行流程只关负载节点，笔记本保持监控以记录复电。请确保系统安装了 `power-profiles-daemon`，并按值守需求配置合盖和空闲的睡眠策略。面板“笔记本节电”显示当前状态。
+
+例如，登记一台 Linux 节点并开启节点更新：
+
+```bash
+sudo nutdash device create backup-01 linux --ip 192.0.2.21 --update-url https://ups.example.org:8765
+sudo nutdash reload
+```
+
+生成的 ZIP 位于 `UPS-Control-data/node-export/`。每台节点各生成一份，包内包含节点标识、地址、监控机公钥与指纹、更新签名公钥以及平台通用的安装和执行脚本。请一次性将 ZIP 拷到对应节点，解压到仅管理员可写的临时目录后，按包内 README 安装。更新后二进制执行逻辑从签名更新源获取，无需再搬运 ZIP。若不提供 `--ip`，命令会交互询问。默认尝试使用监控机上次成功启动的局域网监听地址。若该地址是回环或通配地址，请提供 `--update-url`，或用 `--offline` 明确关闭更新。Windows 默认 SSH 账户为 Administrator，可通过 `--user` 选择本机已有的管理员账户。Linux/NAS 使用 root 的受限公钥入口。可用 `--ssh-source` 将该公钥限制到监控机的固定来源 IP。
+
+`sudo nutdash device publish` 将当前监控机程序包中的节点执行器版本指定为最新版并签名。面板的 `/node-updates/current.json` 只提供这一通用签名包。HTTPS 节点使用随包分发、仅能下载更新的独立凭据。一份签名更新可供所有兼容节点使用。只有签名正确且版本更高时，节点才会安装。监控机中的两套私钥均保存在管理数据目录内。发布新版时提高 `node/actions.py` 的版本号，再部署到监控机并执行 publish。节点包对系统管理工具的依赖和 NAS 适用范围见包内 README。
 
 ## 2.5.0-rc.1 面板访问方式
 
@@ -224,7 +251,7 @@ SQLite 使用 `Connection.backup()`，包含 WAL 中已提交数据，并检查�
 - 倒计时期间 UPS 通信中断不会取消倒计时（最后确认的是电池供电），到点照常进入安全关机。通信中断本身不会触发倒计时。
 - 设备 SSH 连接失败（未开机、密钥错误等）每 30 秒重试；设备开始时就无响应视为已关机。超时仍在线的设备会写进通知和事件记录。
 - 演练模式下每台设备只检测在线状态、显示“演练 · 未执行”，本机脚本记为 dry-run，不关机、不退出服务；恢复供电后回到“无任务计划”。
-- 默认 shutdown.sh 的实际动作是 `systemctl poweroff`；不会命令 UPS 切断输出，不会自动设置来电开机。**注意**：若关机过程中市电已恢复，主机关机后不会因来电而自动开机（因为市电没有再断），需要手动开机或配置 WOL。
+- 常规模式下，默认 shutdown.sh 的实际动作是 `systemctl poweroff`；不会命令 UPS 切断输出，不会自动设置来电开机。**注意**：若关机过程中市电已恢复，主机关机后不会因来电而自动开机（因为市电没有再断），需要手动开机或配置 WOL。
 - 安全关机的设备检测和本机脚本都在服务进程内执行（root 权限）；请确保只有管理员能修改部署目录。
 
 ## 邮件

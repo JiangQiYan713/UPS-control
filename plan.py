@@ -7,6 +7,8 @@
     -> 并行登录每台设备执行指定 bat -> 反复检测直到确认离线（或等待超时）
     -> 服务器执行 before_shutdown.sh、shutdown.sh -> 关闭自身服务
 """
+import fcntl
+import hashlib
 import ipaddress
 import json
 from pathlib import Path
@@ -38,9 +40,9 @@ def defaults():
     return cfg
 
 
-def load_config(root):
+def load_config(root, *, path=None):
     """返回配置；文件不存在时返回默认值（演练、无设备）；格式错误抛出 ValueError。"""
-    path = Path(root) / CONFIG_RELATIVE
+    path = path or Path(root) / CONFIG_RELATIVE
     if not path.exists():
         return defaults()
     if path.is_symlink():
@@ -81,15 +83,24 @@ def load_config(root):
             raise ValueError(where + '名称重复')
         try:
             dev['ip'] = str(ipaddress.ip_address(dev['ip']))
-        except ValueError:
+        except (TypeError, ValueError):
             raise ValueError(where + '的 ip 应为静态 IP 地址，例如 192.168.31.21')
         if dev['ip'] in ips:
             raise ValueError(where + '的 ip 与其他设备重复')
         if not isinstance(dev['user'], str) or not re.fullmatch(r'[A-Za-z0-9._\-]{1,64}', dev['user']):
-            raise ValueError(where + '的 user 应为 Windows 登录用户名（字母、数字、._-）')
-        if (not isinstance(dev['bat'], str) or not 1 <= len(dev['bat']) <= 260 or '"' in dev['bat']
-                or any(ord(c) < 32 for c in dev['bat']) or not dev['bat'].lower().endswith(('.bat', '.cmd'))):
-            raise ValueError(where + '的 bat 应为 .bat 完整路径，例如 C:\\ups\\shutdown.bat（不能含引号）')
+            raise ValueError(where + '的 user 应为 SSH 登录用户名（字母、数字、._-）')
+        node = d.get('node_id')
+        if node is not None:
+            if not isinstance(node, str) or not re.fullmatch(r'[a-f0-9]{32}', node):
+                raise ValueError(where + '的 node_id 无效')
+            if d.get('platform') not in ('win', 'linux', 'nas'):
+                raise ValueError(where + '的平台应为 win、linux 或 nas')
+            if any(existing.get('node_id') == node for existing in cfg['devices']):
+                raise ValueError(where + '的 node_id 重复')
+            dev.update(node_id=node, platform=d['platform'])
+        elif (not isinstance(dev['bat'], str) or not 1 <= len(dev['bat']) <= 260 or '"' in dev['bat']
+              or any(ord(c) < 32 for c in dev['bat']) or not dev['bat'].lower().endswith(('.bat', '.cmd'))):
+            raise ValueError(where + '的 bat 应为 .bat 或 .cmd 路径')
         if type(dev['port']) is not int or not 1 <= dev['port'] <= 65535:
             raise ValueError(where + '的 port 不正确')
         if type(dev['enabled']) is not bool:
@@ -210,8 +221,26 @@ def send_foreground(root, cfg, device):
     return None, '前台启动失败（{}），改为后台执行；'.format(out.strip().splitlines()[-1] if out.strip() else 'exit={}'.format(rc))
 
 
+def check_device(root, device, timeout=20):
+    if 'node_id' in device:
+        rc, text = run_remote(root, device, 'nutdash-check ' + device['node_id'], timeout)
+        expected = 'NUTDASH_OK ' + device['node_id'] + ' '
+        if rc == 0 and not any(line.startswith(expected) for line in text.splitlines()):
+            return 1, 'SSH 已连接，但未收到登记节点的检查结果'
+        return rc, text
+    return run_remote(root, device, 'cmd /c dir /b "{}"'.format(device['bat']), timeout)
+
+
 def send_shutdown(root, cfg, device):
     """执行关机 bat。返回 (是否已送达, 说明)。"""
+    if 'node_id' in device:
+        rc, text = run_remote(root, device, 'nutdash-shutdown ' + device['node_id'], cfg['command_timeout_seconds'])
+        if 'NUTDASH_ACCEPTED' in text:
+            return True, '节点已接受关机请求'
+        # SSH 可能在应答前断开，继续观察，避免重新运行关机脚本。
+        if rc is None or (rc == 255 and not any(message in text for message in SSH_FAILURES)):
+            return True, '节点未返回明确确认，等待离线'
+        return False, text or '节点未确认关机请求'
     note = ''
     if device.get('foreground'):
         sent, note = send_foreground(root, cfg, device)
@@ -239,9 +268,24 @@ def send_background(root, cfg, device):
 
 
 def shutdown_device(root, cfg, device, deadline, stop, update):
+    """Share a lock between CLI requests and an outage's automatic shutdown."""
+    locks = Path(root) / 'runtime/device-locks'
+    locks.mkdir(parents=True, exist_ok=True)
+    identity = hashlib.sha256(device['ip'].encode('ascii')).hexdigest()
+    with (locks / identity).open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            update('checking', '同一节点已有正在执行的关机流程，等待离线')
+            return wait_for_shutdown(root, cfg, device, deadline, stop, update, already_sent=True)
+        return wait_for_shutdown(root, cfg, device, deadline, stop, update)
+
+
+def wait_for_shutdown(root, cfg, device, deadline, stop, update, already_sent=False):
     """一台设备的安全关机：在线则发送 bat，然后反复检测直到确认离线或超过 deadline。"""
-    offline, sent, last_try = 0, False, None
-    update('checking', '检测设备状态')
+    offline, sent, last_try = 0, already_sent, None
+    if not already_sent:
+        update('checking', '检测设备状态')
     while not stop.is_set():
         if time.time() >= deadline:
             update('timeout', '等待超时，设备仍在线' + ('（关机指令已发送）' if sent else '（关机指令未能送达）'))
