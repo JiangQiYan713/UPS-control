@@ -11,8 +11,8 @@ const mmss = sec => { sec=Math.max(0,Math.ceil(sec)); return `${String(Math.floo
 const deviceStates = {pending:['等待开始',''],checking:['检测中',''],sending:['正在下发关机命令','warn'],sent:['命令已下发 · 等待关机','warn'],failed:['发送失败 · 重试中','bad'],confirming:['确认离线中','warn'],offline:['已关机',''],timeout:['超时未关机','bad'],'dry-run':['演练 · 未执行','']};
 const jobStates = {pending:'等待执行',running:'执行中',done:'成功',failed:'失败','dry-run':'演练 · 未执行',skipped:'已跳过',unknown:'中断 · 结果未知',handed_off:'已交给系统关机（数据库已断开）'};
 const selfStates = {waiting:'等待其他设备关机',notifying:'发送通知',before_shutdown:'执行 before_shutdown.sh',shutting_down:'断开数据库 · 关闭本机',done:'已完成',failed:'失败'};
-async function api(path) {
-  const response = await fetch('/api/'+path,{cache:'no-store'});
+async function api(path, options = {}) {
+  const response = await fetch('/api/'+path,{cache:'no-store', ...options});
   const result = await response.json();
   if (!response.ok) throw new Error(result.error || '请求失败');
   return result;
@@ -150,10 +150,62 @@ async function loadEvents(){
   $('events-body').innerHTML=events.length?events.map(e=>`<tr><td>${escape(when(e.ts))}</td><td>${escape(e.label)} ${e.is_test?badge('测试','warn'):''}</td><td>${badge(e.source)}</td><td><details><summary>查看详情 · #${e.id}</summary><pre>${escape(JSON.stringify(e.payload,null,2))}</pre></details></td></tr>`).join(''):'<tr><td colspan="4">暂无事件</td></tr>';
   $('deliveries-body').innerHTML=deliveries.length?deliveries.map(d=>`<tr><td>#${d.event_id}</td><td>${escape(d.recipient)}</td><td>${badge(d.status==='sent'?(d.recipient.startsWith('matrix:')?'Matrix 已发送':'SMTP 已接收'):'等待 / 重试',d.status==='sent'?'':'warn')}</td><td>${d.attempts}</td><td>${escape(d.last_error||when(d.sent_at))}</td></tr>`).join(''):'<tr><td colspan="5">尚无通知任务。配置 Matrix（botconfig/matrix.json）后，新的真实事件会创建投递任务。</td></tr>';
 }
+function populateScriptNodes(devices) {
+  if (location.protocol !== 'https:') return;
+  const nodes = devices.filter(d=>['linux','nas'].includes(d.platform));
+  $('device-script-panel').classList.toggle('hidden', nodes.length === 0);
+  const select = $('device-script-node');
+  const previous = select.value;
+  select.replaceChildren(new Option('选择节点', ''), ...nodes.map(d=>new Option(d.name, d.name)));
+  if (nodes.some(d=>d.name === previous)) select.value = previous;
+}
+async function loadDeviceScript() {
+  const select = $('device-script-node');
+  const name = select.value;
+  const input = $('device-script-path');
+  const save = $('device-script-save');
+  const message = $('device-script-result');
+  input.disabled = save.disabled = true;
+  input.value = '';
+  message.textContent = name ? '正在读取节点配置…' : '';
+  if (!name) return;
+  try {
+    const result = await api('device-script?device='+encodeURIComponent(name));
+    if (select.value !== name) return;
+    input.value = result.path;
+    input.placeholder = result.default;
+    input.disabled = save.disabled = false;
+    message.textContent = '当前路径：'+(result.path || result.default);
+  } catch (error) {
+    if (select.value === name) message.textContent = error.message;
+  }
+}
+$('device-script-node').addEventListener('change', loadDeviceScript);
+$('device-script-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const select = $('device-script-node');
+  const input = $('device-script-path');
+  const save = $('device-script-save');
+  const message = $('device-script-result');
+  if (!select.value || save.disabled) return;
+  const request = {device: select.value, path: input.value};
+  select.disabled = input.disabled = save.disabled = true;
+  message.textContent = '正在在节点验证并保存…';
+  try {
+    const result = await api('device-script', {method:'POST', headers:{'Content-Type':'application/json'},
+                                              body:JSON.stringify(request)});
+    message.textContent = '已保存：'+(result.path || result.default);
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    select.disabled = input.disabled = save.disabled = false;
+  }
+});
 async function loadPlan(){
   const [jobs, sc] = await Promise.all([api('jobs'), api('scripts')]); scripts = sc;
   $('script-view').textContent = scripts[$('script-name').value] || '';
   const p = status.plan;
+  populateScriptNodes(p.devices);
   definition('plan-config', [['执行模式', p.error ? '配置错误（按演练处理）：' + p.error : p.mode==='live' ? '实际执行' : '演练：走完流程但不执行 bat、不关机'],
     ['配置文件', p.configured ? 'shutdown/shutdown.json' : '未配置（使用默认值，无设备）'], ['断电倒计时', p.countdown_seconds + ' 秒'],
     ['倒计时中 UPS 低电量', p.low_battery_immediate ? '立即进入安全关机' : '继续倒计时'], ['等待其他设备关机上限', p.device_wait_seconds + ' 秒，超时后本机照常关机'],

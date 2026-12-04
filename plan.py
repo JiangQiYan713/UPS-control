@@ -7,6 +7,7 @@
     -> 并行登录每台设备执行指定 bat -> 反复检测直到确认离线（或等待超时）
     -> 服务器执行 before_shutdown.sh、shutdown.sh -> 关闭自身服务
 """
+import base64
 import fcntl
 import hashlib
 import ipaddress
@@ -229,6 +230,27 @@ def check_device(root, device, timeout=20):
             return 1, 'SSH 已连接，但未收到登记节点的检查结果'
         return rc, text
     return run_remote(root, device, 'cmd /c dir /b "{}"'.format(device['bat']), timeout)
+
+
+def device_script_path(root, device, path=None):
+    if path is None:
+        command = 'nutdash-script-get ' + device['node_id']
+    else:
+        if not isinstance(path, str) or len(path.encode('utf-8')) > 240 or any(
+                ord(char) < 32 or ord(char) == 127 for char in path):
+            raise ValueError('脚本路径格式无效')
+        encoded = base64.urlsafe_b64encode(path.encode('utf-8')).decode('ascii') if path else '-'
+        command = 'nutdash-script-set {} {}'.format(device['node_id'], encoded)
+    rc, text = run_remote(root, device, command, 15)
+    if rc != 0:
+        raise ValueError(text or '节点无响应，请确认 SSH 可用且执行器已更新到 1.1.0')
+    prefix = 'NUTDASH_SCRIPT '
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            reply = json.loads(line[len(prefix):])
+            if isinstance(reply, dict) and all(isinstance(reply.get(key), str) for key in ('path', 'default')):
+                return {key: reply[key] for key in ('path', 'default')}
+    raise ValueError('节点未返回脚本路径，请确认执行器已更新到 1.1.0')
 
 
 def send_shutdown(root, cfg, device):

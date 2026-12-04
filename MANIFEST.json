@@ -1,16 +1,16 @@
 {
-  "version": "2.5.0-rc.3",
+  "version": "2.5.0-rc.4",
   "layout": "程序目录 UPS-Control/ + 数据目录 UPS-Control-data/（升级只覆盖程序目录）",
   "files": [
     {
       "path": "README.md",
-      "size": 33374,
-      "sha256": "53641d013f1da1045fc552c292d50cfd0b79239f22626f4e0efee32bd7dc016b"
+      "size": 34457,
+      "sha256": "1312a7ed60f46b24632aeeccca0b58b0541685b0a246c16f5f735e18c9c72a6d"
     },
     {
       "path": "app.py",
-      "size": 30035,
-      "sha256": "4ef157f285c0f69897eb5a771d845d2543596be7b08d94a9ae6bf173d3c6343a"
+      "size": 32443,
+      "sha256": "1e26295e50df8788e3c36f778974e72186dd7165da65380b4e276766d31bc8bf"
     },
     {
       "path": "autostart.sh",
@@ -25,12 +25,12 @@
     {
       "path": "core.py",
       "size": 48079,
-      "sha256": "e728056a3f499d1759fe1a921297f8c59ebb1401b63d27b1a036b0fdf26b5977"
+      "sha256": "ffe11566de392067aaf6aa750feda3baeabdeef2a72f3e168d19ce89dd1be15f"
     },
     {
       "path": "docs/VALIDATION.md",
-      "size": 10174,
-      "sha256": "efd4c7877d569905b1f21b04d553bd85820f97f420b5f1d37327f0ce195057b3"
+      "size": 10478,
+      "sha256": "c45d3a26634056524dfb68f319a558978848f699c30bd432e8e7c010fae6c5d1"
     },
     {
       "path": "import-old.sh",
@@ -69,23 +69,28 @@
     },
     {
       "path": "node/README.md",
-      "size": 3036,
-      "sha256": "997d961683ac166782c8730a8109b0478be28463c6a18e17ec3fcf954e0462d2"
+      "size": 3628,
+      "sha256": "42e035741876752a6d8f7fc8d0f77ffd3f2cc2c15567c45cac42081f6352bc2e"
     },
     {
       "path": "node/actions.py",
-      "size": 2608,
-      "sha256": "f95b05532ed64e2157cb09bf762945ff3f76a4740631db16cafe9df38ba88628"
+      "size": 6194,
+      "sha256": "a6c1d8c9c6545d812ee4c3bc6c6e217d13cfa6cee752d3370435f66b6fb2f8ca"
     },
     {
       "path": "node/manage.py",
-      "size": 13990,
-      "sha256": "764527062513cff91918f8e80cce09ac714f8c305574c8d903b327c0fea20d1f"
+      "size": 14257,
+      "sha256": "9a5f57e11ac36bc86b70419a0dd5d28892e12fbea8c48dfab57c28e1e0e9c457"
+    },
+    {
+      "path": "node/safe_shutdown.exam.sh",
+      "size": 168,
+      "sha256": "5ce438b341316a7c448646d8430facee66b361679c53f6f9169c88d3e5edb626"
     },
     {
       "path": "node_distribution.py",
-      "size": 8324,
-      "sha256": "e244d20776fbeace927a435dc84caf93be9f3d22df012406ca07131f6f05dd74"
+      "size": 8471,
+      "sha256": "3c8e2a207f90c1c73a719c9b723992c1e0cccdd7eeb4cc4a41c71fba94329c60"
     },
     {
       "path": "nutdash.py",
@@ -94,8 +99,8 @@
     },
     {
       "path": "plan.py",
-      "size": 15720,
-      "sha256": "e989e516fbab9b8034c6c25a54c2b81e7b17a3ec9365e36a0b715452836dd666"
+      "size": 16863,
+      "sha256": "a955351e3433f6a6b770eb9c82e1b06632c5ece8131e1214a813fabe0568b91b"
     },
     {
       "path": "restore_legacy.py",
@@ -179,13 +184,13 @@
     },
     {
       "path": "tests/test_nutdash.py",
-      "size": 10633,
-      "sha256": "3eb9671064cc81e2853812f318bf5a70b370eadf9794e10c757b5fb14cebfdca"
+      "size": 14332,
+      "sha256": "0d72b15911fb61a8230bc649c026920f357032be9fb114294ce6624e68b2c850"
     },
     {
       "path": "tests/test_system.py",
-      "size": 45847,
-      "sha256": "5b8882dd8f1ed3554d010534dbeedac03c5711ea505ea3c355d2487f9b0babcb"
+      "size": 47498,
+      "sha256": "f27fc520b971197b13374250c9aa0f895338cff21601c9d88668fcd605d45ca1"
     },
     {
       "path": "uninstall.sh",
@@ -199,8 +204,8 @@
     },
     {
       "path": "ups_registration.py",
-      "size": 12040,
-      "sha256": "ad8d8fd2372350e8fac52d43b029792e12baf3f27f5dc31bdf05adaca2e94c28"
+      "size": 12048,
+      "sha256": "962d3a693fccaf0d8cf726a7a8aec66f2fb78f7a21ec3bdefafb250be5df4c6b"
     },
     {
       "path": "verify.sh",
@@ -209,18 +214,18 @@
     },
     {
       "path": "web/app.js",
-      "size": 20711,
-      "sha256": "5332c3e058a8566f1c3c007d12845908e63989c713ad2b49a875ea197789a9c6"
+      "size": 23018,
+      "sha256": "8f6b75282cf7300eb88f7c445ce36b927e092c63ab8285bb0352eef4543094d0"
     },
     {
       "path": "web/index.html",
-      "size": 8869,
-      "sha256": "657aa73ab46fe13cc56296f689a96ba9ed3cb33247e867961de9b1b60cbf3c7b"
+      "size": 9575,
+      "sha256": "a676175fc8d1919f6437133363c53c2897b4a499794682a43c96cb7282226139"
     },
     {
       "path": "web/style.css",
-      "size": 25678,
-      "sha256": "b24321da6c01c2c3886c2f6e62075843ff30da99e1b800a1116ee4f1bc00f49f"
+      "size": 25804,
+      "sha256": "be6832e8d6e884bb8c55759d479b333ccd45007c6e42a488c943913a3b52e4e9"
     },
     {
       "path": "web/theme.js",

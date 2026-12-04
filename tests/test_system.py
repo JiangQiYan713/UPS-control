@@ -473,7 +473,7 @@ class TestSystem(unittest.TestCase):
             client.request('GET','/api/status')
             status=json.loads(client.getresponse().read())
             self.assertEqual(status['plan']['current'], {'state': 'idle'})
-            for method, url in [('POST','/api/settings'),('POST','/api/scripts'),('POST','/api/login'),('PUT','/api/settings')]:
+            for method, url in [('POST','/api/settings'),('POST','/api/scripts'),('POST','/api/login'),('POST','/api/device-script'),('PUT','/api/settings')]:
                 client.request(method,url,json.dumps({'automation':{'mode':'live'}}),{'Content-Type':'application/json'})
                 r=client.getresponse();self.assertEqual(r.status,405);r.read()
             self.assertEqual(self.app.status()['mode'],'dry-run')
@@ -521,6 +521,8 @@ class TestSystem(unittest.TestCase):
         import ssl
         import subprocess
         from node_distribution import UPDATE_FILE, update_token
+        self.with_plan(devices=[{'name': 'linux-node', 'ip': '192.0.2.8', 'user': 'root',
+                                 'node_id': 'a' * 32, 'platform': 'linux'}])
         token = update_token(self.root)
         (self.root / UPDATE_FILE).write_bytes(b'{"signed":"fixture"}')
         cert, key = self.root / 'cert.pem', self.root / 'key.pem'
@@ -554,6 +556,26 @@ class TestSystem(unittest.TestCase):
                     self.assertNotIn(token.encode(), response.read())
                 headers = {'Authorization': 'Basic ' + base64.b64encode(
                     b'admin:dummy-password').decode('ascii')}
+                endpoint = '/api/device-script'
+                request = json.dumps({'device': 'linux-node', 'path': '/opt/ups-node/custom.sh'})
+                action = {'Content-Type': 'application/json', 'Origin': 'https://localhost:' + str(server.server_port)}
+                result = {'path': '/opt/ups-node/custom.sh', 'default': '/opt/ups-node/safe_shutdown.sh'}
+                with patch('app.planlib.device_script_path', return_value=result) as remote:
+                    for fields, code in ((action, 401), ({**headers, **action, 'Origin': 'https://example.org'}, 403)):
+                        client.request('POST', endpoint, request, fields)
+                        response = client.getresponse()
+                        self.assertEqual(response.status, code)
+                        response.read()
+                    remote.assert_not_called()
+                    client.request('POST', endpoint, request, {**headers, **action})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read()), result)
+                    self.assertEqual(remote.call_args.args[2], result['path'])
+                    client.request('GET', endpoint + '?device=linux-node', headers=headers)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    response.read()
                 for method, url, code in (('GET', '/', 200), ('GET', '/api/settings', 200),
                                           ('POST', '/api/settings', 405)):
                     client.request(method, url, headers=headers)

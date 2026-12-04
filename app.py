@@ -163,6 +163,12 @@ class Handler(BaseHTTPRequestHandler):
                 return True
         return self.authorize()
 
+    def device_script(self, name, path=None):
+        device = next((node for node in self.app.plan_cfg['devices'] if node['name'] == name), None)
+        if device is None or device.get('platform') not in ('linux', 'nas'):
+            raise ValueError('请选择已登记的 Linux/NAS 节点')
+        return planlib.device_script_path(self.app.root, device, path)
+
     def do_GET(self):
         try:
             path = urlsplit(self.path).path
@@ -187,6 +193,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(503, {'error': '安全关机：数据库已断开，本机正在关机'})
             if path == '/api/status':
                 return self.send(200, self.app.status())
+            if path == '/api/device-script':
+                if self.server.credentials is None:
+                    return self.send(404, {'error': '请通过 HTTPS 管理节点的脚本路径'})
+                return self.send(200, self.device_script(q.get('device', [''])[0]))
             if path == '/api/settings':
                 cfg = self.app.config(public=True)
                 m = self.app.matrix_cfg
@@ -243,7 +253,35 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorize():
             return
-        self.send(405, {'error': '网页为只读；请在服务器上编辑配置文件后重启服务'}, extra={'Allow': 'GET'})
+        if (self.command != 'POST' or self.server.credentials is None
+                or urlsplit(self.path).path != '/api/device-script'):
+            return self.send(405, {'error': '请通过 HTTPS 管理节点的脚本路径'}, extra={'Allow': 'GET'})
+        origin = self.headers.get('Origin', '')
+        host = self.headers.get('Host', '')
+        if not host or origin.lower() != 'https://' + host.lower():
+            return self.send(403, {'error': '请从当前 HTTPS 面板提交修改'})
+        if self.app.closed:
+            return self.send(503, {'error': '监控服务正在停止'})
+        if self.headers.get('Transfer-Encoding') or self.headers.get_content_type() != 'application/json':
+            return self.send(415, {'error': '请求须使用 JSON'})
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 4096:
+                raise ValueError('请求长度无效')
+            change = json.loads(self.rfile.read(size))
+            if (not isinstance(change, dict) or set(change) != {'device', 'path'}
+                    or not isinstance(change['path'], str) or not isinstance(change['device'], str)):
+                raise ValueError('请选择节点并输入脚本路径')
+            with self.app.plan_lock:
+                plan = self.app.plan
+                busy = plan['state'] == 'shutdown' and not plan.get('finished')
+            if busy:
+                return self.send(409, {'error': '关机任务正在执行，请在任务结束后修改路径'})
+            result = self.device_script(change['device'], change['path'])
+            self.app.store.audit('device_script_changed', '{}: {}'.format(change['device'], result['path'] or '恢复默认'))
+            return self.send(200, result)
+        except (ValueError, OSError) as exc:
+            return self.send(400, {'error': str(exc)})
 
     do_PUT = do_DELETE = do_PATCH = do_POST
 

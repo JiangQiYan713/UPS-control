@@ -144,6 +144,9 @@ def create(package, data, args):
             archive.writestr('node.json', json.dumps(bundle_cfg, ensure_ascii=False, indent=2).encode('utf-8'))
             for filename in ('manage.py', 'actions.py', 'README.md'):
                 archive.write(package / 'node' / filename, filename)
+            if args.platform != 'win':
+                exam = 'safe_shutdown.exam.sh'
+                archive.write(package / 'node' / exam, exam)
             certificate = data / 'config/tls.crt'
             if source and source.startswith('https://') and certificate.is_file():
                 archive.write(certificate, 'updates-ca.crt')

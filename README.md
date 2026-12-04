@@ -1,4 +1,14 @@
-# UPS Control Portable 2.5.0-rc.3
+# UPS Control Portable 2.5.0-rc.4
+
+## 2.5.0-rc.4 Linux / NAS 关机脚本路径
+
+USB 扫描兼容 nut-scanner 写在配置行末尾的备用驱动注释。
+
+默认使用节点上的 `/opt/ups-node/safe_shutdown.sh`。HTTPS 管理员可在“安全关机 → Linux / NAS 节点关机脚本”中读取和保存实际路径，操作通过登记节点的 SSH 下发，应答成功后立即生效。脚本放在受控节点上，由节点管理员维护。留空后保存恢复默认。已配置的自定义路径出错时，节点会报告失败。
+
+其他目录由节点管理员在 `/opt/ups-node/script-roots.json` 中事先批准，格式例如 `["/srv/ups-scripts"]`。文件和上级目录必须由 root 持有，普通用户没有写权限。脚本须为实际存在的普通 `.sh` 文件，保存时校验 Bash 语法。已有节点通过签名分发更新到 1.1.0 执行器后，即可使用网页配置。
+
+新节点安装时生成 `/opt/ups-node/safe_shutdown.exam.sh`，用来检查选定的脚本或系统回退命令。运行 `sudo /opt/ups-node/safe_shutdown.exam.sh` 进行检查。
 
 ## 2.5.0-rc.3 用 nutdash 接入 UPS
 
@@ -55,7 +65,7 @@ sudo nutdash reload
 ```
 
 - `http` 提供无需登录的只读面板。若要供局域网访问，把 `host` 改成监控机的固定 IPv4 地址。
-- `https` 对页面、API 和 CSV 一律要求浏览器输入用户名 `admin` 与密码，已认证的面板在本预发布中仍为只读。启动前，在 **`UPS-Control/` 的上一级目录** 创建 `UPS-Control-password.txt`，写入一行 UTF-8 密码。文件须由服务账户拥有且权限为 `0600`。使用启动脚本时服务账号为 root。密码文件独立于代码包及数据目录，修改后重启生效。
+- `https` 对页面、API 和 CSV 一律要求浏览器输入用户名 `admin` 与密码，已认证后可按本版说明修改受控 Linux/NAS 的脚本路径。启动前，在 **`UPS-Control/` 的上一级目录** 创建 `UPS-Control-password.txt`，写入一行 UTF-8 密码。文件须由服务账户拥有且权限为 `0600`。使用启动脚本时服务账号为 root。密码文件独立于代码包及数据目录，修改后重启生效。
 - HTTPS 可使用数据目录 `config/tls.crt` 和 `config/tls.key` 下已有的证书和私钥。缺少证书时，启动脚本会生成本地自签名证书。请在输入密码前为客户端配置可信证书，证书须与访问地址匹配。
 - `config/web.json` 存在时，此文件决定唯一的监听地址、端口和协议，优先于命令参数、`start2.sh` 的默认局域网地址和 `run.conf`。缺少该文件时沿用原来的启动参数。旧部署使用 `--tls` 也需要创建密码文件。配置或密码有误时，HTTPS 启动失败。
 

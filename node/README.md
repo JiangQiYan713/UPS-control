@@ -8,6 +8,10 @@
 
 先在节点执行 `manage.py exam`，再从监控机运行 `nutdash device check <节点名称>`。这两个操作只检查标识、可达性和脚本，不会关机。Linux 自定义脚本会做 Bash 语法检查。Windows 仅检查文件是否可用，BAT/CMD 的业务副作用需通过节点自己的演练方案验证。
 
+Linux/NAS 安装时会创建 `/opt/ups-node/safe_shutdown.exam.sh`。它调用节点的 `exam` 检查步骤，可用 `sudo /opt/ups-node/safe_shutdown.exam.sh` 运行。
+
+Linux/NAS 的默认关机脚本是 `/opt/ups-node/safe_shutdown.sh`。HTTPS 管理页可保存其他路径。要允许使用节点工作目录以外的脚本，在节点的 `/opt/ups-node/script-roots.json` 写入批准的目录数组，例如 `["/srv/ups-scripts"]`。节点会在保存及执行时验证路径，不接受符号链接、普通用户可写的路径或 `*.exam.sh`。留空保存可恢复默认路径。
+
 节点可自行配置 `safe_shutdown.sh` 或 `safe_shutdown.cmd`，路径为安装目录。这些脚本以本机管理员权限运行，更新执行器时保留。没有自定义脚本时，节点调用系统关机命令。节点本地执行命令和从监控机执行真实关机前，都应确认服务和数据已准备好。
 
 `manage.py revoke` 仅撤销本包的 SSH 公钥条目。`manage.py autostart enable|disable` 控制定期更新任务。OpenSSH 服务的自启动由操作系统单独管理。Linux/NAS 非 systemd 系统请用厂商的任务调度界面。

@@ -166,6 +166,11 @@ def install(enable_updates):
             if filename == 'actions.py' and target.is_file() and runner_version(target.read_bytes()) >= runner_version(origin.read_bytes()):
                 continue
             atomic(target, origin.read_bytes())
+        if not WINDOWS:
+            exam = HOME / 'safe_shutdown.exam.sh'
+            source_exam = SOURCE / exam.name
+            if source_exam.is_file() and not exam.exists() and not exam.is_symlink():
+                atomic(exam, source_exam.read_bytes(), 0o700)
         if WINDOWS:
             script(HOME / 'dispatch.cmd', '"{}" dispatch'.format(HOME / 'manage.py'))
             script(HOME / 'shutdown-worker.cmd', '"{}" execute'.format(HOME / 'manage.py'))

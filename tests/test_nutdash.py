@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -50,6 +51,27 @@ class NutdashTests(unittest.TestCase):
         self.assertIn('serial = "APC[.]42"', ups_cli.usb_section('ups-a', found[0], found))
         with self.assertRaisesRegex(ValueError, '无法区分'):
             ups_cli.usb_section('ups-a', found[0], [found[0], dict(found[0])])
+
+    def test_ups_scan_accepts_driver_alternatives_in_inline_comments(self):
+        import ups_registration as ups_cli
+        fixture = (
+            'Scanning USB bus.\n'
+            '[nutdev-usb1]\n'
+            '        driver = "nutdrv_qx"    # alternately: blazer_usb\n'
+            '        port = "auto"\n'
+            '        vendorid = "0665"\n'
+            '        productid = "5161"\n'
+            '        # bus = "001"\n'
+            '        # device = "005"\n'
+            '        # busport = "001"\n'
+        )
+        result = SimpleNamespace(returncode=0, stdout=fixture, stderr='SNMP search disabled.')
+        with patch.object(ups_cli, 'run', return_value=result) as run:
+            devices = ups_cli.scan_usb()
+        run.assert_called_once_with('nut-scanner', '-U', timeout=25)
+        self.assertEqual(devices, [{'driver': 'nutdrv_qx', 'port': 'auto',
+                                    'vendorid': '0665', 'productid': '5161'}])
+        self.assertIn('driver = nutdrv_qx', ups_cli.usb_section('ladis', devices[0], devices))
 
     def test_ups_usb_registration_rolls_back_nut_configuration(self):
         import ups_registration as ups_cli
@@ -157,7 +179,7 @@ class NutdashTests(unittest.TestCase):
         self.assertEqual(config['device_wait_seconds'], 600)
         self.assertEqual(config['devices'][0]['name'], args.name)
         with zipfile.ZipFile(bundle) as archive:
-            self.assertEqual(set(archive.namelist()), {'node.json', 'manage.py', 'actions.py', 'README.md'})
+            self.assertEqual(set(archive.namelist()), {'node.json', 'manage.py', 'actions.py', 'README.md', 'safe_shutdown.exam.sh'})
             node_cfg = json.loads(archive.read('node.json'))
             self.assertEqual(node_cfg['node_id'], config['devices'][0]['node_id'])
             self.assertEqual(manage.fingerprint(node_cfg['monitor_key']), node_cfg['monitor_fingerprint'])
@@ -167,7 +189,7 @@ class NutdashTests(unittest.TestCase):
         node_home = self.root / 'node'
         node_home.mkdir()
         action = node_home / 'actions.py'
-        previous = initial.replace(b"VERSION = '1.0.0'", b"VERSION = '0.9.0'")
+        previous = initial.replace(b"VERSION = '1.1.0'", b"VERSION = '1.0.0'")
         action.write_bytes(previous)
         response = io.BytesIO(envelope)
         with patch.object(manage, 'HOME', node_home), patch.object(manage, 'urlopen', return_value=response):
@@ -189,6 +211,51 @@ class NutdashTests(unittest.TestCase):
             self.assertEqual(authorized.read_text().count(node_cfg['node_id']), 1)
             manage.change_key(node_cfg, False)
             self.assertEqual(authorized.read_bytes(), unrelated)
+
+    @unittest.skipUnless(shutil.which('ssh-keygen'), '需要 OpenSSH 工具')
+    def test_node_installer_creates_and_preserves_exam_script(self):
+        args = SimpleNamespace(name='linux-node', ip='192.0.2.22', platform='linux', user='root',
+                               port=22, update_url=None, offline=True, ssh_source=None)
+        distribution.create(PACKAGE, self.root, args)
+        archive, = (self.root / 'node-export').glob('*.zip')
+        files = self.root / 'bundle'
+        with zipfile.ZipFile(archive) as package:
+            package.extractall(files)
+        home = self.root / 'node'
+        with patch.object(manage, 'SOURCE', files), patch.object(manage, 'HOME', home), patch.object(
+                manage, 'require_node_ip'), patch.object(manage, 'change_key'):
+            self.assertEqual(manage.install(False), 0)
+            exam = home / 'safe_shutdown.exam.sh'
+            self.assertEqual(exam.stat().st_mode & 0o777, 0o700)
+            self.assertIn('"$node_dir/manage.py" exam', exam.read_text())
+            exam.write_text('# local examination')
+            self.assertEqual(manage.install(False), 0)
+            self.assertEqual(exam.read_text(), '# local examination')
+
+    def test_node_script_setting_checks_syntax_and_resets(self):
+        from node import actions
+        valid = self.root / 'valid.sh'
+        valid.write_text('#!/bin/bash\ntrue\n')
+        invalid = self.root / 'invalid.sh'
+        invalid.write_text('if then\n')
+        def encode(path):
+            return base64.urlsafe_b64encode(str(path).encode()).decode()
+        with patch.object(actions, 'ROOT', self.root), patch.object(manage, 'HOME', self.root), patch.dict(
+                sys.modules, {'manage': manage}), patch.object(actions, 'validate_linux_script', side_effect=Path):
+            actions.script_operation(encode(valid))
+            self.assertEqual(actions.linux_script_path(), str(valid))
+            with self.assertRaises(actions.subprocess.CalledProcessError):
+                actions.script_operation(encode(invalid))
+            self.assertEqual(actions.linux_script_path(), str(valid))
+            actions.script_operation('-')
+            self.assertEqual(actions.linux_script_path(), '')
+
+    def test_node_script_rejects_unapproved_directories_and_exam_template(self):
+        from node import actions
+        with patch.object(actions, 'ROOT', self.root):
+            for path in ('/etc/profile.d/example.sh', str(self.root / 'safe_shutdown.exam.sh')):
+                with self.assertRaises(ValueError):
+                    actions.validate_linux_script(path)
 
     def test_node_check_requires_matching_id(self):
         device = {'node_id': 'a' * 32}

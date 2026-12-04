@@ -133,7 +133,7 @@ header{display:flex;justify-content:space-between;align-items:center;margin-bott
 .panel-heading p{margin-bottom:0;font-size:11px}
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .toolbar .button{font-size:12px;padding:8px 12px}
-select{border:1px solid var(--line);border-radius:10px;background:var(--input-bg);color:var(--ink);padding:8px 12px;min-height:38px;width:auto;max-width:100%;outline:none;font-size:12px}
+select,#device-script-path{border:1px solid var(--line);border-radius:10px;background:var(--input-bg);color:var(--ink);padding:8px 12px;min-height:38px;width:auto;max-width:100%;outline:none;font-size:12px}
 select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--focus)}
 .two-col{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px}
 dl{margin:0}
@@ -278,3 +278,6 @@ footer span{overflow-wrap:anywhere}
 }
 @media (max-width:380px){.metrics strong{font-size:22px}.plan-state{font-size:26px}h1{font-size:21px}}
 @media (hover:none){nav button,.theme-switch button,select,.button{min-height:42px}}
+
+#device-script-form{display:grid;gap:8px;justify-items:start}
+#device-script-path{width:min(100%,42rem)}

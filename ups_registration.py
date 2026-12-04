@@ -17,7 +17,7 @@ from layout import atomic_json
 
 NUT = Path('/etc/nut')
 NAME = re.compile(r'[A-Za-z0-9_.][A-Za-z0-9_.-]{0,63}')
-ASSIGNMENT = re.compile(r'^([a-z][a-z0-9_]*)\s*=\s*(?:"([^"]*)"|([^\s"#]+))\s*$')
+ASSIGNMENT = re.compile(r'^([a-z][a-z0-9_]*)\s*=\s*(?:"([^"]*)"|([^\s"#]+))\s*(?:#.*)?$')
 SECTION = re.compile(r'^[ \t]*\[([^\]\r\n]+)\]', re.MULTILINE)
 MODE = re.compile(r'^\s*MODE\s*=\s*["\']?([a-z]+)["\']?\s*(?:#.*)?$', re.MULTILINE)
 USB_KEYS = ('vendorid', 'productid', 'serial', 'busport')

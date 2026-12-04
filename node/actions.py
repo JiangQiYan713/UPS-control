@@ -1,20 +1,91 @@
 """Versioned, platform-neutral node shutdown entry point."""
+import base64
+import binascii
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
-VERSION = '1.0.0'
+VERSION = '1.1.0'
 ROOT = Path(__file__).resolve().parent
+
+
+def linux_script_path():
+    configured = ROOT / 'script-path.json'
+    if configured.is_symlink():
+        raise ValueError('脚本路径配置不能是符号链接')
+    if configured.is_file():
+        record = json.loads(configured.read_text(encoding='utf-8'))
+        if isinstance(record, dict) and isinstance(record.get('path'), str):
+            return record['path']
+        raise ValueError('脚本路径配置无效')
+    return ''
+
+
+def validate_linux_script(value):
+    path = Path(value)
+    if (not path.is_absolute() or path.as_posix() != value or '..' in path.parts
+            or path.suffix != '.sh' or path.name.endswith('.exam.sh')):
+        raise ValueError('请输入非演练脚本的 .sh 绝对路径')
+    roots = [ROOT]
+    policy = ROOT / 'script-roots.json'
+    if policy.is_symlink():
+        raise ValueError('脚本目录配置不能是符号链接')
+    if policy.is_file():
+        entries = json.loads(policy.read_text(encoding='utf-8'))
+        if not isinstance(entries, list) or not all(isinstance(entry, str) for entry in entries):
+            raise ValueError('script-roots.json 应为绝对路径列表')
+        for entry in entries:
+            directory = Path(entry)
+            if not directory.is_absolute() or '..' in directory.parts or directory == Path('/'):
+                raise ValueError('请指定明确的脚本目录，不能使用根目录')
+            roots.append(directory)
+    if not any(root in path.parents for root in roots):
+        raise ValueError('路径不在节点管理员批准的目录中')
+    for item in (path, *path.parents):
+        info = item.lstat()
+        expected = stat.S_ISREG if item == path else stat.S_ISDIR
+        if not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('脚本及其上级目录必须由 root 持有，并禁止普通用户写入：' + str(item))
+    return path
+
+
+def script_operation(encoded=None):
+    if os.name == 'nt':
+        raise ValueError('仅 Linux/NAS 节点支持修改脚本路径')
+    if encoded is not None:
+        from manage import atomic, lock
+        try:
+            value = '' if encoded == '-' else base64.b64decode(encoded, altchars=b'-_', validate=True).decode('utf-8')
+        except (UnicodeError, binascii.Error):
+            raise ValueError('脚本路径编码无效') from None
+        if len(value.encode('utf-8')) > 240 or any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise ValueError('脚本路径格式无效')
+        with lock('shutdown.lock'):
+            if value:
+                script = validate_linux_script(value)
+                subprocess.run(['/bin/bash', '-n', str(script)], check=True, timeout=6)
+            atomic(ROOT / 'script-path.json', json.dumps({'path': value}).encode('utf-8'))
+    chosen = linux_script_path()
+    default = ROOT / 'safe_shutdown.sh'
+    print('NUTDASH_SCRIPT ' + json.dumps({'path': chosen, 'default': str(default)}, ensure_ascii=False))
+    return 0
 
 
 def local_command():
     windows = os.name == 'nt'
+    configured = '' if windows else linux_script_path()
+    if configured:
+        local = validate_linux_script(configured)
+        return local, ['/bin/bash', str(local)]
     local = ROOT / ('safe_shutdown.cmd' if windows else 'safe_shutdown.sh')
     if local.is_symlink():
         raise ValueError('safe_shutdown 不得为符号链接')
     if local.is_file():
+        if not windows:
+            validate_linux_script(str(local))
         binary = ['cmd.exe', '/d', '/c', str(local)] if windows else ['/bin/bash', str(local)]
     elif windows:
         shutdown = Path(os.environ['SystemRoot']) / 'System32' / 'shutdown.exe'
@@ -33,15 +104,20 @@ def execute():
 
 def main():
     config = json.loads((ROOT / 'node.json').read_text(encoding='utf-8'))
-    local, binary = local_command()
     windows = os.name == 'nt'
     command = os.environ.get('SSH_ORIGINAL_COMMAND', '')
+    if command == 'nutdash-script-get ' + config['node_id']:
+        return script_operation()
+    prefix = 'nutdash-script-set ' + config['node_id'] + ' '
+    if command.startswith(prefix) and len(command) <= len(prefix) + 320:
+        return script_operation(command[len(prefix):])
+    local, binary = local_command()
     if command == 'nutdash-check ' + config['node_id']:
         if local.exists() and not windows:
             subprocess.run(['/bin/bash', '-n', str(local)], check=True, timeout=10)
         if not local.exists() and not Path(binary[0]).is_file():
             raise ValueError('找不到系统关机命令，请安装 safe_shutdown 脚本')
-        print('NUTDASH_OK {} {} {}'.format(config['node_id'], VERSION, local.name if local.exists() else 'system'))
+        print('NUTDASH_OK {} {} {}'.format(config['node_id'], VERSION, str(local) if local.exists() else 'system'))
         return 0
     if command != 'nutdash-shutdown ' + config['node_id']:
         print('请求与此节点的授权或标识不匹配', file=sys.stderr)
