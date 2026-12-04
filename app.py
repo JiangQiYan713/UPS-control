@@ -16,7 +16,6 @@ import re
 from pathlib import Path
 import secrets
 import signal
-import socket
 import ssl
 import stat
 import sys
@@ -206,7 +205,8 @@ class Handler(BaseHTTPRequestHandler):
                 m = self.app.matrix_cfg
                 cfg['matrix'] = {'enabled': bool(m), 'error': self.app.matrix_error,
                                  'homeserver': m['homeserver'] if m else None, 'user': m['user'] if m else None,
-                                 'room': m['room'] if m else None, 'events': m['events'] if m else []}
+                                 'room': m['room'] if m else None, 'events': m['events'] if m else [],
+                                 'commands_enabled': bool(m and m['commands']['enabled'])}
                 return self.send(200, cfg)
             if path == '/api/events':
                 rows = self.app.store.rows('SELECT * FROM events ORDER BY id DESC LIMIT 300')
@@ -254,15 +254,25 @@ class Handler(BaseHTTPRequestHandler):
             logging.exception('GET failed')
             self.send(500, {'error': '服务内部错误，详情见数据目录 logs/app.log'})
 
+    def same_https_origin(self):
+        try:
+            origin = urlsplit(self.headers.get('Origin', ''))
+            target = urlsplit('https://' + self.headers.get('Host', ''))
+            return (origin.scheme == 'https' and origin.hostname
+                    and not (origin.path or origin.query or origin.fragment or origin.username)
+                    and not (target.path or target.query or target.fragment or target.username)
+                    and origin.hostname == target.hostname
+                    and (origin.port or 443) == (target.port or 443))
+        except ValueError:
+            return False
+
     def do_POST(self):
         if not self.authorize():
             return
         if (self.command != 'POST' or self.server.credentials is None
                 or urlsplit(self.path).path != '/api/device-script'):
             return self.send(405, {'error': '请通过 HTTPS 管理节点的脚本路径'}, extra={'Allow': 'GET'})
-        origin = self.headers.get('Origin', '')
-        host = self.headers.get('Host', '')
-        if not host or origin.lower() != 'https://' + host.lower():
+        if not self.same_https_origin():
             return self.send(403, {'error': '请从当前 HTTPS 面板提交修改'})
         if self.app.closed:
             return self.send(503, {'error': '监控服务正在停止'})
@@ -305,13 +315,6 @@ PREVIEW_EVENTS = [('power_on_battery', {'ups': PREVIEW_UPS, 'countdown': '300 �
                   ('safe_shutdown_finished', {'devices': {'pc1': 'offline', 'nas': 'offline'}, 'timeout': []})]
 
 
-def host_label():
-    try:
-        return json.loads((DATA / 'config/settings.json').read_text()).get('host_label') or socket.gethostname()
-    except (OSError, ValueError):
-        return socket.gethostname()
-
-
 def matrix_preview():
     """用示例数据按当前模板生成几条消息，只打印、不发送。"""
     import matrix
@@ -327,7 +330,7 @@ def matrix_preview():
     for kind, payload in PREVIEW_EVENTS:
         own = ' ← templates.' + kind if kind in (cfg.get('templates') or {}) else ''
         print('==== {}（{}）{} ===='.format(LABELS.get(kind, kind), kind, own))
-        print(matrix.format_message(LABELS.get(kind, kind), host_label(), now, 'a1b2c3d4e5f6', payload, kind, cfg) + '\n')
+        print(matrix.format_message(LABELS.get(kind, kind), matrix.host_name(cfg), now, 'a1b2c3d4e5f6', payload, kind, cfg) + '\n')
     print('可用占位符：')
     for key, text in matrix.PLACEHOLDERS.items():
         print('  {{{}}}  {}'.format(key, text))
@@ -353,7 +356,7 @@ def matrix_command(send):
     if not send:
         return 0
     now = datetime.now().astimezone().isoformat(timespec='seconds')
-    text = matrix.format_message('Matrix 通知测试', host_label(), now, 'test', {'ups': PREVIEW_UPS,
+    text = matrix.format_message('Matrix 通知测试', matrix.host_name(cfg), now, 'test', {'ups': PREVIEW_UPS,
                                  'note': '收到这条消息说明 botconfig/matrix.json 配置可用（UPS 数据为示例）'}, 'matrix_test', cfg)
     try:
         event_id, room_id = matrix.MatrixClient(cfg, DATA).send_text(text, 'ups-test-' + secrets.token_hex(8))

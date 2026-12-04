@@ -621,8 +621,8 @@ class TestSystem(unittest.TestCase):
     # ---- Matrix 通知 ----
     def fake_matrix(self, password='pw'):
         from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
-        from urllib.parse import unquote
-        state = {'tokens': set(), 'logins': [], 'messages': {}, 'joins': 0}
+        from urllib.parse import parse_qs, unquote, urlsplit
+        state = {'tokens': set(), 'logins': [], 'messages': {}, 'joins': 0, 'sync': [], 'timeline': []}
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def reply(self, code, body):
@@ -636,6 +636,12 @@ class TestSystem(unittest.TestCase):
                 ok = self.headers.get('Authorization', '')[7:] in state['tokens']
                 if not ok: self.reply(401, {'errcode': 'M_UNKNOWN_TOKEN', 'error': 'bad token'})
                 return ok
+            def do_GET(self):
+                url = urlsplit(self.path)
+                if url.path == '/_matrix/client/v3/sync' and self.authed():
+                    state['sync'].append(parse_qs(url.query))
+                    rooms = {'!room:test': {'timeline': {'events': state['timeline']}}}
+                    return self.reply(200, {'next_batch': 'sync-{}'.format(len(state['sync'])), 'rooms': {'join': rooms}})
             def do_POST(self):
                 b = self.body()
                 if self.path == '/_matrix/client/v3/login':
@@ -700,6 +706,52 @@ class TestSystem(unittest.TestCase):
         self.app.record('low_battery', {'ups': ups('OB', True)})
         self.deliver_all()
         self.assertEqual((len(state['logins']), state['joins'], len(state['messages'])), (2, 2, 3))
+
+    def test_matrix_uses_system_hostname_and_optional_bot_label(self):
+        state, url = self.fake_matrix()
+        self.with_matrix(url, template=['{label}', '{host}'])
+        self.app.save_config({'host_label': 'old-host-from-backup'})
+        with patch('matrix.socket.gethostname', return_value='current-machine'):
+            self.app.record('power_restored', {})
+            self.deliver_all()
+        self.assertIn('current-machine', next(iter(state['messages'].values()))[1]['body'])
+        self.assertNotIn('old-host-from-backup', next(iter(state['messages'].values()))[1]['body'])
+        self.with_matrix(url, host_label='UPS room label')
+        self.app.record('low_battery', {})
+        self.deliver_all()
+        self.assertIn('UPS room label', list(state['messages'].values())[-1][1]['body'])
+
+    def test_matrix_command_sync_queries_only_and_skips_old_history(self):
+        state, url = self.fake_matrix()
+        self.with_matrix(url, commands={'enabled': True})
+        def message(event_id, sender, body, **extra):
+            return {'type': 'm.room.message', 'event_id': event_id, 'sender': sender,
+                    'content': {'msgtype': 'm.text', 'body': body, **extra}}
+        state['timeline'] = [message('$old', '@someone:test', '!nutdash')]
+        self.app.poll_matrix_commands()
+        self.assertEqual(state['messages'], {})
+        found = json.loads(state['sync'][0]['filter'][0])
+        self.assertEqual(found['room']['rooms'], ['!room:test'])
+        state['timeline'] = [
+            message('$status', '@someone:test', '!nutdash status'),
+            message('$unknown', '@someone:test', '!nutdash shutdown'),
+            message('$own', '@bot:test', '!nutdash'),
+            message('$edited', '@someone:test', '!nutdash', **{'m.new_content': {}}),
+        ]
+        with patch.object(self.app, 'poweroff_host') as shutdown:
+            self.app.poll_matrix_commands()
+            self.app.poll_matrix_commands()
+            shutdown.assert_not_called()
+        self.assertEqual(state['sync'][1]['since'], ['sync-1'])
+        self.assertEqual(len(state['messages']), 2)
+        replies = [message for _, message in state['messages'].values()]
+        self.assertTrue(all(reply['msgtype'] == 'm.notice' for reply in replies))
+        self.assertIn('暂无有效', replies[0]['body'])
+        self.assertIn('只读查询', replies[1]['body'])
+        self.with_matrix(url, commands={'enabled': True})
+        self.app.poll_matrix_commands()
+        self.assertEqual(state['sync'][3]['since'], ['sync-3'])
+        self.assertEqual(len(state['messages']), 2)
 
     def test_matrix_failures_retry_without_leaking_password_and_filter_events(self):
         state, url = self.fake_matrix(password='other')

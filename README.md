@@ -1,4 +1,10 @@
-# UPS Control Portable 2.5.0-rc.4
+# UPS Control Portable 2.5.0-rc.5
+
+## 2.5.0-rc.5 Matrix 只读查询与节点诊断
+
+- Matrix 正文默认显示监控机当前系统 hostname。可在 Matrix 配置的 host_label 字段中自定义名称。命令轮询默认关闭，启用方式见 botconfig/README.md。确认 UPS 转电池后，默认将查询间隔从 30 秒延长到 120 秒。
+- Linux/NAS 路径管理会分别报告 SSH 连接或认证错误、旧节点版本和节点文件路径错误。运行概览里的“在线”来自 ping 或 SSH 端口探测，脚本检查还会用实际 SSH 账号验证节点。自定义路径填受控节点上的绝对路径，工作目录以外的目录须在节点的 script-roots.json 中批准。
+- 旧 Windows 条目继续使用 SSH BAT 兼容模式。条目包含原有 bat 路径，且没有通过节点包登记的 node_id 时，可以用 OpenSSH Server 和监控机公钥继续工作。用 nutdash device check 检查认证及远端 BAT 路径。
 
 ## 2.5.0-rc.4 Linux / NAS 关机脚本路径
 

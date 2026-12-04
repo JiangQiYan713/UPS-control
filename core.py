@@ -28,7 +28,7 @@ from layout import atomic_json
 from laptop_power import LaptopPower
 import plan as planlib
 
-VERSION = '2.5.0-rc.4'
+VERSION = '2.5.0-rc.5'
 LABELS = {'power_on_battery': '市电断开 / 电池供电', 'power_restored': '市电恢复',
           'low_battery': 'UPS 低电量', 'communication_lost': 'UPS 通信中断',
           'communication_restored': 'UPS 通信恢复', 'shutdown_due': '自动关机条件满足（旧版）',
@@ -497,12 +497,11 @@ class Controller:
             self.stop.wait(max(0.1, self.config()['poll_seconds'] - (time.monotonic() - started)))
 
     def send_matrix(self, row):
-        cfg = self.config()
         try:
             if not self.matrix or row['recipient'] != 'matrix:' + self.matrix_cfg['room']:
                 raise matrix.MatrixError('Matrix 未启用或聊天室已更改；修正 botconfig/matrix.json 后重启服务')
             detected = datetime.fromtimestamp(row['ts']).astimezone().isoformat(timespec='seconds')
-            text = matrix.format_message(LABELS.get(row['type'], row['type']), cfg['host_label'], detected,
+            text = matrix.format_message(LABELS.get(row['type'], row['type']), matrix.host_name(self.matrix_cfg), detected,
                                          row['uid'], json.loads(row['payload']), row['type'], self.matrix_cfg)
             self.matrix.send_text(text, 'ups-{}-{}'.format(row['uid'], row['id']))
             with self.store.tx() as db:
@@ -512,6 +511,58 @@ class Controller:
             delay = min(3600, 5 * 2 ** min(row['attempts'], 10))
             with self.store.tx() as db:
                 db.execute("UPDATE deliveries SET status='pending',attempts=attempts+1,next_attempt=?,last_error=? WHERE id=?", (time.time() + delay, error, row['id']))
+
+    def matrix_reply(self, command):
+        help_text = '只读查询：!nutdash status（状态）、!nutdash ups（采样）、!nutdash devices（节点概况）'
+        if command not in ('status', 'ups', 'devices'):
+            return help_text
+        host = matrix.host_name(self.matrix_cfg)
+        if command == 'devices':
+            devices = [d for d in self.plan_status()['devices'] if d['enabled']]
+            known = [d for d in devices if d.get('probe')]
+            online = sum(d['probe']['online'] for d in known)
+            return '{}：{} 台启用，{} 台在线，{} 台离线，{} 台待检测。'.format(
+                host, len(devices), online, len(known) - online, len(devices) - len(known))
+        cfg = self.config()
+        latest = self.latest
+        if not cfg['ups_enabled']:
+            body = 'UPS 采集已暂停'
+        elif not latest or not latest.get('valid') or time.time() - latest['ts'] > max(15, cfg['poll_seconds'] * 3):
+            body = '暂无有效的近期 UPS 采样'
+        else:
+            values = latest['values']
+            body = 'UPS：' + ' | '.join('{} {}{}'.format(name, str(values[key])[:40], unit)
+                                       for key, name, unit in matrix.UPS_FIELDS if key in values)
+        if command == 'status':
+            with self.plan_lock:
+                state = self.plan['state']
+            phase = {'idle': '无关机任务', 'countdown': '断电倒计时', 'shutdown': '已进入关机流程'}
+            body += '\n关机状态：' + phase.get(state, state) + '\n' + help_text
+        return host + '\n' + body
+
+    def poll_matrix_commands(self):
+        key = 'matrix_sync_' + hashlib.sha256((self.matrix.key + '\n' + self.matrix_cfg['room']).encode()).hexdigest()
+        cursor, commands = self.matrix.receive_commands(self.store.get(key))
+        for event_id, command in commands:
+            if self.stop.is_set():
+                return
+            txn = 'nutdash-query-' + hashlib.sha256(event_id.encode()).hexdigest()
+            self.matrix.send_text(self.matrix_reply(command), txn, msgtype='m.notice')
+        if not self.stop.is_set():
+            self.store.set(key, cursor)
+
+    def matrix_command_loop(self):
+        intervals = self.matrix_cfg['commands']
+        last_poll = None
+        while not self.stop.is_set():
+            interval = intervals['battery_poll_seconds'] if self.machine.get('mode') == 'OB' else intervals['poll_seconds']
+            if last_poll is None or time.monotonic() - last_poll >= interval:
+                try:
+                    self.poll_matrix_commands()
+                except (matrix.MatrixError, ValueError, TypeError, AttributeError, KeyError) as exc:
+                    logging.warning('Matrix 查询同步失败：%s', exc)
+                last_poll = time.monotonic()
+            self.stop.wait(min(5, interval))
 
     def send_delivery(self, row):
         if row['recipient'].startswith('matrix:'):
@@ -664,8 +715,11 @@ class Controller:
 
     def start(self):
         self.record('service_started', {'version': VERSION}, notify=False)
-        for name, target in [('collector', self.poll_loop), ('mail', self.mail_loop), ('automation', self.job_loop),
-                             ('devices', self.device_loop)]:
+        workers = [('collector', self.poll_loop), ('mail', self.mail_loop), ('automation', self.job_loop),
+                   ('devices', self.device_loop)]
+        if self.matrix and self.matrix_cfg['commands']['enabled']:
+            workers.append(('matrix-commands', self.matrix_command_loop))
+        for name, target in workers:
             thread = threading.Thread(target=target, name=name, daemon=True)
             thread.start()
             self.threads.append(thread)
@@ -868,7 +922,8 @@ class Controller:
                                  enabled=d['enabled'], foreground=d['foreground'], probe=self.device_status.get(d['name']),
                                  script_path=scripts.get(d['name']) or planlib.DEFAULT_LINUX_SCRIPT
                                  if d.get('platform') in ('linux', 'nas') else d['bat'],
-                                 script_path_default=d.get('platform') in ('linux', 'nas') and not scripts.get(d['name']))
+                                 script_path_default=d.get('platform') in ('linux', 'nas') and not scripts.get(d['name']),
+                                 legacy_ssh='node_id' not in d)
                             for d in cfg['devices']]}
 
     def status(self):

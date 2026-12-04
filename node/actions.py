@@ -8,7 +8,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = '1.1.0'
+VERSION = '1.1.1'
 ROOT = Path(__file__).resolve().parent
 
 
@@ -43,9 +43,14 @@ def validate_linux_script(value):
                 raise ValueError('请指定明确的脚本目录，不能使用根目录')
             roots.append(directory)
     if not any(root in path.parents for root in roots):
-        raise ValueError('路径不在节点管理员批准的目录中')
+        raise ValueError('目录未经受控节点批准。默认目录为 /opt/ups-node；其他目录由节点管理员写入 script-roots.json')
     for item in (path, *path.parents):
-        info = item.lstat()
+        try:
+            info = item.lstat()
+        except FileNotFoundError:
+            raise ValueError('受控节点上的路径不存在：' + str(item)) from None
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError('请使用节点上的实际路径，以下路径是符号链接：' + str(item))
         expected = stat.S_ISREG if item == path else stat.S_ISDIR
         if not expected(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError('脚本及其上级目录必须由 root 持有，并禁止普通用户写入：' + str(item))

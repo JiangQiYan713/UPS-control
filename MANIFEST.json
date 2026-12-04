@@ -1,16 +1,16 @@
 {
-  "version": "2.5.0-rc.4",
+  "version": "2.5.0-rc.5",
   "layout": "程序目录 UPS-Control/ + 数据目录 UPS-Control-data/（升级只覆盖程序目录）",
   "files": [
     {
       "path": "README.md",
-      "size": 34551,
-      "sha256": "d111f4820b23b946e8817f39b485d748fb93777a897a0d118312a65e2c4e308b"
+      "size": 35478,
+      "sha256": "5fff92307ba1023c5da4439f21ce360e3329004b775ec476a537641d58f4aca2"
     },
     {
       "path": "app.py",
-      "size": 32982,
-      "sha256": "2e0f2ebda9c48ec984a9fdec04f93466690536e4e81829d518d89be8b2b52e5f"
+      "size": 33366,
+      "sha256": "8e4793c1ee58d1518aa992bb642e2b1bbe75a81036b9f9e2fe7432fe5f59eb66"
     },
     {
       "path": "autostart.sh",
@@ -24,13 +24,13 @@
     },
     {
       "path": "core.py",
-      "size": 49541,
-      "sha256": "6bd2b8151fddadf61af3d0d0cf9a427cae8ca698105fb9733019f00d087e0bf9"
+      "size": 52630,
+      "sha256": "d05572981bdd9b9b21a1eed33fc68256633b164e3b2cd83d41cf736e01e81d60"
     },
     {
       "path": "docs/VALIDATION.md",
-      "size": 10508,
-      "sha256": "2462844088cc9eced8f66676c83f4b6524be6912c67f805af4650687c40d91fe"
+      "size": 10848,
+      "sha256": "b97a63be70b2b517ef461e178385f117e757b9a9134a43683b32385c9407095c"
     },
     {
       "path": "import-old.sh",
@@ -59,8 +59,8 @@
     },
     {
       "path": "matrix.py",
-      "size": 15845,
-      "sha256": "6fa955176b2da11ca3b9dbb47087ba3d760f365481d0a0a2303f892b0425b9d0"
+      "size": 19147,
+      "sha256": "33f661700640e38b635e0f532dd0faea1c81a35ba950a9f26854dab5be8d9d22"
     },
     {
       "path": "migrate.py",
@@ -74,8 +74,8 @@
     },
     {
       "path": "node/actions.py",
-      "size": 6823,
-      "sha256": "fb9da65bb6451a51d36dde9b5038c3b4dab554150baed5c4981d0c6cd6ef3b77"
+      "size": 7189,
+      "sha256": "5e11b5390fc330edd4b00d4668eae6b0aa5b3a84027115cd0629cdda6334a53f"
     },
     {
       "path": "node/manage.py",
@@ -99,8 +99,8 @@
     },
     {
       "path": "plan.py",
-      "size": 17395,
-      "sha256": "e59b4e0f56fde4052a104be31a977b63adbee89703ea5a1dcce54d849cec926b"
+      "size": 18350,
+      "sha256": "e37d9d404158e91a1d9a323181f84f775b1d6a0ead40fd6be8e01441967fd6cf"
     },
     {
       "path": "restore_legacy.py",
@@ -129,13 +129,13 @@
     },
     {
       "path": "templates/botconfig/README.md",
-      "size": 3348,
-      "sha256": "472ec29114e9ee290e602562f366ba93ebb225dbb4a3c5b97b4fc3c99a724561"
+      "size": 4440,
+      "sha256": "6accd2c9217e384edec6705ea463e5254b9c8a5750965677c786bab2cee426af"
     },
     {
       "path": "templates/botconfig/matrix.example.json",
-      "size": 487,
-      "sha256": "040b6c71f36fe1d5c025d5f384a901999712316ff9b227a8264f02514f1e4d07"
+      "size": 606,
+      "sha256": "c3d5da0f4d8fcc7587e0f6da44173a91a1032d9dfb4560778276c8beded99f66"
     },
     {
       "path": "templates/config/web.example.json",
@@ -184,13 +184,13 @@
     },
     {
       "path": "tests/test_nutdash.py",
-      "size": 14927,
-      "sha256": "1b7f5802e98fbf7010aeb7319c697b680e9d1af98ffe3e6303d528c33cd246a6"
+      "size": 15836,
+      "sha256": "a9fa7102903be2d8f173bac7de250b0d236f6e76435115324f5f26e9596374e1"
     },
     {
       "path": "tests/test_system.py",
-      "size": 48598,
-      "sha256": "46ec2fdc61befc4a4a3a25fdc793e6b83483e1c6be0cf9ebe789fcacb12c5482"
+      "size": 51674,
+      "sha256": "65442ffa3fac2dd2b6fddba063019d8b3edbc2feb71860940b3cabf6a873c6ee"
     },
     {
       "path": "uninstall.sh",
@@ -214,13 +214,13 @@
     },
     {
       "path": "web/app.js",
-      "size": 24197,
-      "sha256": "68e6d68d3eeaf82a509af0b6d556a997ceb0510ae9b535181462bfa0ddd0320d"
+      "size": 24493,
+      "sha256": "78476fa220cb6f770949ca3620a3c12fd82dbb66f04b4f781eff2a3d8032294c"
     },
     {
       "path": "web/index.html",
       "size": 9902,
-      "sha256": "4505fdc35257a751b8c098321d03c9b5d328d16eded91c7fef760b3731180f6b"
+      "sha256": "fe5094bf9b6b155f6aa6aae6ad56c06d2e72b2caa7c215e6ed21c376363c4570"
     },
     {
       "path": "web/style.css",

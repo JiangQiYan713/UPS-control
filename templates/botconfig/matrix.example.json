@@ -16,5 +16,11 @@
     "automation_result"
   ],
   "msgtype": "m.text",
-  "verify_tls": true
+  "verify_tls": true,
+  "host_label": "",
+  "commands": {
+    "enabled": false,
+    "poll_seconds": 30,
+    "battery_poll_seconds": 120
+  }
 }

@@ -59,7 +59,8 @@ function renderDeviceRow(device) {
   const ping = probe ? (probe.ping === null ? '无 ping' : probe.ping ? '通' : '不通') : '—';
   const ssh = probe ? (probe.ssh_port ? '开放' : '不通') : '—';
   const script = device.script_path || device.bat || device.platform;
-  const hint = device.script_path_default ? '<br><small>默认位置</small>' : '';
+  const hint = device.script_path_default ? '<br><small>默认位置 · 用 SSH 检查确认</small>' :
+    device.legacy_ssh ? '<br><small>兼容模式 · SSH BAT</small>' : '';
   return '<tr><td>'+escape(device.name)+'</td><td>'+escape(device.ip)+':'+device.port+
     '</td><td>'+online+'</td><td>'+ping+' / '+ssh+'</td><td><code>'+escape(device.user)+
     ' · '+escape(script)+'</code>'+hint+'</td></tr>';
@@ -200,7 +201,11 @@ async function loadDeviceScript() {
     disableScriptActions(false);
     message.textContent = '当前路径：'+(result.path || result.default);
   } catch (error) {
-    if (select.value === name) message.textContent = error.message;
+    if (select.value === name) {
+      input.placeholder = '/opt/ups-node/safe_shutdown.sh';
+      disableScriptActions(false);
+      message.textContent = '读取当前配置失败：'+error.message;
+    }
   }
 }
 $('device-script-node').addEventListener('change', loadDeviceScript);
@@ -253,7 +258,7 @@ function loadSettings(){
   const c = settings;
   definition('settings-monitor', [['主机名称', c.host_label], ['NUT 目标', c.ups], ['采样间隔', c.poll_seconds + ' 秒'], ['连续确认次数', c.confirm_samples], ['通信失败确认次数', c.communication_failures], ['原始采样保留', c.retention_days + ' 天']]);
   const m = c.matrix;
-  definition('settings-matrix', m.error ? [['状态', '配置错误：' + m.error]] : m.enabled ? [['状态', '已启用'], ['服务器', m.homeserver], ['账号', m.user], ['聊天室', m.room], ['推送事件', m.events.join(', ')]] : [['状态', '未配置 / 未启用（botconfig/matrix.json）']]);
+  definition('settings-matrix', m.error ? [['状态', '配置错误：' + m.error]] : m.enabled ? [['状态', '已启用'], ['服务器', m.homeserver], ['账号', m.user], ['聊天室', m.room], ['只读查询', m.commands_enabled?'已启用':'未启用'], ['推送事件', m.events.join(', ')]] : [['状态', '未配置 / 未启用（botconfig/matrix.json）']]);
   const s = c.smtp;
   definition('settings-smtp', [['状态', s.enabled ? '已启用' : '未启用'], ['SMTP 主机', s.host ? `${s.host}:${s.port} (${s.security})` : '—'], ['发件邮箱', s.sender || '—'], ['收件人', s.recipients.map(r=>r.email).join(', ') || '—']]);
 }

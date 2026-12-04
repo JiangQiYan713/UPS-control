@@ -26,6 +26,25 @@
 | `msgtype` | `m.text`（默认，会触发提醒）或 `m.notice`（机器人通知样式，部分客户端不提醒） |
 | `verify_tls` | 自签证书的服务器可设为 `false`（仅限可信局域网） |
 
+| 单独可选项 | 说明 |
+|---|---|
+| host_label | Matrix 消息正文的自定义主机名称。留空时使用监控机当前系统 hostname |
+| commands | 房间只读查询的配置对象 |
+
+## 在房间查询 UPS
+
+在现有 matrix.json 的顶层加入以下字段，并用 nutdash reload 重新加载设置：
+
+    "commands": {
+      "enabled": true,
+      "poll_seconds": 30,
+      "battery_poll_seconds": 120
+    }
+
+机器人仅轮询 room 指定的聊天室。发送 !nutdash 或 !nutdash status 可查看状态，!nutdash ups 查看采样，!nutdash devices 查看节点计数，!nutdash help 查看帮助。首次启用从当前消息位置开始，随后保存同步位置。机器人可读取未端到端加密的普通文本消息。确认 UPS 正在电池供电后，默认查询间隔由 30 秒延长到 120 秒。事件推送继续走独立的通知队列。
+
+Matrix 聊天显示的发送者名称来自账号个人资料。消息正文中的 {host} 默认取当前系统 hostname。自定义消息模板里写死的文字请在 template 或 templates 中直接编辑。
+
 可选事件：`power_on_battery` 市电断开、`power_restored` 市电恢复、`low_battery` 低电量、
 `communication_lost` 通信中断、`communication_restored` 通信恢复、`safe_shutdown_started` 进入安全关机、
 `safe_shutdown_finished` 其他设备已关机/服务器开始关机、`safe_shutdown_interrupted` 安全关机被中断、

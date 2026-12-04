@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import ssl
 import threading
 import urllib.error
@@ -37,7 +38,7 @@ ICONS = {'power_on_battery': '🔋', 'power_restored': '✅', 'low_battery': '�
          'safe_shutdown_interrupted': '⚠️', 'automation_result': '⚙️', 'service_started': '▶️', 'shutdown_due': '⏻'}
 PLACEHOLDERS = {
     'icon': '事件图标（如 🔋 ✅ 🛑）', 'label': '事件名称（如 市电断开）', 'event': '事件代码（如 power_on_battery）',
-    'host': '主机名称（settings.json 的 host_label）', 'time': '检测时间 2026-12-01 01:13:48',
+    'host': '主机名称（默认当前系统 hostname，可由 Matrix 配置覆盖）', 'time': '检测时间 2026-12-01 01:13:48',
     'date': '检测日期 2026-12-01', 'clock': '检测时刻 01:13:48', 'iso_time': '带时区的 ISO 时间', 'uid': '事件编号',
     'ups_line': 'UPS 摘要一行（UPS：状态 OB | 电量 65% | …）', 'details': '事件附带信息，每项一行（停电时长、原因等）',
     'status': 'UPS 状态码（OL / OB / OB LB）', 'charge': '电池电量 %', 'runtime': '剩余运行时间（秒）',
@@ -146,7 +147,21 @@ def load_config(root, allowed_events):
     cfg = {'enabled': raw.get('enabled', True), 'homeserver': raw.get('homeserver', ''),
            'user': raw.get('user', ''), 'password': raw.get('password', ''), 'room': raw.get('room', ''),
            'events': raw.get('events', DEFAULT_EVENTS), 'verify_tls': raw.get('verify_tls', True),
-           'msgtype': raw.get('msgtype', 'm.text'), 'template': raw.get('template'), 'templates': raw.get('templates', {})}
+           'msgtype': raw.get('msgtype', 'm.text'), 'template': raw.get('template'), 'templates': raw.get('templates', {}),
+           'host_label': raw.get('host_label', ''), 'commands': raw.get('commands', {})}
+    label = cfg['host_label']
+    if not isinstance(label, str) or len(label) > 120 or any(ord(c) < 32 for c in label):
+        raise ValueError('Matrix host_label 应为最多 120 字的单行文本')
+    commands = cfg['commands']
+    if not isinstance(commands, dict) or set(commands) - {'enabled', 'poll_seconds', 'battery_poll_seconds'}:
+        raise ValueError('commands 应为包含 enabled、poll_seconds、battery_poll_seconds 的对象')
+    commands = dict({'enabled': False, 'poll_seconds': 30, 'battery_poll_seconds': 120}, **commands)
+    if (type(commands['enabled']) is not bool
+            or any(type(commands[key]) is not int or not 10 <= commands[key] <= 3600
+                   for key in ('poll_seconds', 'battery_poll_seconds'))
+            or commands['battery_poll_seconds'] < commands['poll_seconds']):
+        raise ValueError('Matrix 查询间隔应为 10–3600 秒，电池模式间隔应不短于市电模式')
+    cfg['commands'] = commands
     if type(cfg['enabled']) is not bool or type(cfg['verify_tls']) is not bool:
         raise ValueError('enabled / verify_tls 必须是 true 或 false')
     for key in ['homeserver', 'user', 'password', 'room']:
@@ -174,6 +189,25 @@ def load_config(root, allowed_events):
             raise ValueError('templates 中的 {} 不是有效事件代码，可选值：{}'.format(kind, ', '.join(allowed_events)))
         cfg['templates'][kind] = parse_template(value, 'templates.' + kind)
     return cfg
+
+
+def host_name(cfg):
+    return (cfg or {}).get('host_label', '').strip() or socket.gethostname()
+
+
+def room_commands(events, own_user):
+    for event in events:
+        if (not isinstance(event, dict) or event.get('type') != 'm.room.message' or not event.get('sender')
+                or event['sender'] == own_user or not isinstance(event.get('event_id'), str)):
+            continue
+        content = event.get('content', {})
+        if (not isinstance(content, dict) or content.get('msgtype') != 'm.text' or isinstance(content.get('m.new_content'), dict)
+                or not isinstance(content.get('body'), str)):
+            continue
+        words = content['body'].strip().casefold().split()
+        if words and words[0] == '!nutdash':
+            command = words[1] if len(words) == 2 else 'status' if len(words) == 1 else 'help'
+            yield event['event_id'], command
 
 
 def format_message(label, host, detected, uid, payload, kind='', cfg=None):
@@ -263,18 +297,13 @@ class MatrixClient:
         self._save_session()
         return room_id
 
-    def send_text(self, text, txn_id):
-        """发送一条消息，返回 (event_id, room_id)。txn_id 相同的重试不会在聊天室里重复出现。"""
+    def _in_room(self, operation):
         with self.lock:
             for attempt in range(3):
                 try:
                     if not self.session.get('access_token'):
                         self.login()
-                    room_id = self.room_id()
-                    path = '/_matrix/client/v3/rooms/{}/send/m.room.message/{}'.format(
-                        urllib.parse.quote(room_id, safe=''), urllib.parse.quote(txn_id, safe=''))
-                    result = self._request('PUT', path, {'msgtype': self.cfg['msgtype'], 'body': text})
-                    return result.get('event_id'), room_id
+                    return operation(self.room_id())
                 except MatrixError as e:
                     if attempt < 2 and e.status == 401:
                         self.session['access_token'] = None   # 令牌失效：重新登录
@@ -283,3 +312,30 @@ class MatrixClient:
                         self.session['rooms'].pop(self.cfg['room'], None)   # 可能被移出房间：重新加入
                         continue
                     raise
+
+    def send_text(self, text, txn_id, msgtype=None):
+        """发送一条消息，返回 (event_id, room_id)。txn_id 相同的重试不会在聊天室里重复出现。"""
+        def send(room_id):
+            path = '/_matrix/client/v3/rooms/{}/send/m.room.message/{}'.format(
+                urllib.parse.quote(room_id, safe=''), urllib.parse.quote(txn_id, safe=''))
+            result = self._request('PUT', path, {'msgtype': msgtype or self.cfg['msgtype'], 'body': text})
+            return result.get('event_id'), room_id
+        return self._in_room(send)
+
+    def receive_commands(self, since):
+        def sync(room):
+            room_filter = {'rooms': [room], 'timeline': {'types': ['m.room.message'], 'limit': 50},
+                           'state': {'types': []}, 'ephemeral': {'types': []}, 'account_data': {'types': []}}
+            criteria = {'room': room_filter, 'presence': {'types': []}, 'account_data': {'types': []}}
+            params = {'timeout': 0, 'filter': json.dumps(criteria, separators=(',', ':'))}
+            if since:
+                params['since'] = since
+            data = self._request('GET', '/_matrix/client/v3/sync?' + urllib.parse.urlencode(params))
+            next_batch = data.get('next_batch')
+            if not isinstance(next_batch, str) or not next_batch:
+                raise MatrixError('Matrix 同步响应缺少 next_batch')
+            # First sync starts at the current position without replying to old history.
+            events = data.get('rooms', {}).get('join', {}).get(room, {}).get('timeline', {}).get('events', [])
+            own_user = self.session.get('user_id') or self.cfg['user']
+            return next_batch, list(room_commands(events, own_user)) if since else []
+        return self._in_room(sync)

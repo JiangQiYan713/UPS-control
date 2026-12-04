@@ -189,7 +189,7 @@ class NutdashTests(unittest.TestCase):
         node_home = self.root / 'node'
         node_home.mkdir()
         action = node_home / 'actions.py'
-        previous = initial.replace(b"VERSION = '1.1.0'", b"VERSION = '1.0.0'")
+        previous = initial.replace(b"VERSION = '1.1.1'", b"VERSION = '1.1.0'")
         action.write_bytes(previous)
         response = io.BytesIO(envelope)
         with patch.object(manage, 'HOME', node_home), patch.object(manage, 'urlopen', return_value=response):
@@ -265,6 +265,20 @@ class NutdashTests(unittest.TestCase):
             for path in ('/etc/profile.d/example.sh', str(self.root / 'safe_shutdown.exam.sh')):
                 with self.assertRaises(ValueError):
                     actions.validate_linux_script(path)
+
+    def test_script_paths_report_old_node_and_legacy_windows_uses_ssh(self):
+        node = {'node_id': 'a' * 32}
+        old_host = 'NUTDASH_OK ' + node['node_id'] + ' 1.0.0 system'
+        with patch.object(plan, 'run_remote', side_effect=[
+                (1, '请求与此节点的授权或标识不匹配'), (0, old_host)]):
+            with self.assertRaisesRegex(ValueError, '1.0.0.*1.1.0'):
+                plan.device_script_path(self.root, node)
+        windows = {'bat': r'C:\ups\shutdown.bat'}
+        with patch.object(plan, 'run_remote', return_value=(0, 'shutdown.bat')) as remote:
+            self.assertEqual(plan.check_device(self.root, windows)[0], 0)
+            self.assertIn('dir /b', remote.call_args.args[2])
+            self.assertEqual(plan.send_shutdown(self.root, plan.DEFAULTS, windows)[0], True)
+            self.assertEqual(remote.call_args.args[2], plan.bat_command(windows))
 
     def test_node_check_requires_matching_id(self):
         device = {'node_id': 'a' * 32}

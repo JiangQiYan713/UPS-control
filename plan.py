@@ -233,6 +233,23 @@ def check_device(root, device, timeout=20):
     return run_remote(root, device, 'cmd /c dir /b "{}"'.format(device['bat']), timeout)
 
 
+def script_request_error(root, device, code, text):
+    if code is None:
+        return '等待节点 SSH 响应超时，无法验证脚本路径'
+    if code == 255:
+        return '节点 SSH 连接或公钥认证失败：' + (text or '没有返回诊断信息')
+    if '请求与此节点的授权或标识不匹配' in text or not text:
+        check_code, report = check_device(root, device)
+        prefix = 'NUTDASH_OK ' + device['node_id'] + ' '
+        if check_code == 0:
+            line = next((line for line in report.splitlines() if line.startswith(prefix)), '')
+            version = line[len(prefix):].split(' ', 1)[0]
+            if version:
+                return 'SSH 已连接，节点执行器为 {}。网页路径管理需要支持路径协议的执行器（至少 1.1.0）'.format(version)
+        return '节点未识别路径请求，请核对部署包的节点标识并更新节点执行器。' + (' 节点回复：' + report if report else '')
+    return text
+
+
 def device_script_path(root, device, path=None, *, operation='set'):
     if path is None:
         command = 'nutdash-script-get ' + device['node_id']
@@ -244,7 +261,7 @@ def device_script_path(root, device, path=None, *, operation='set'):
         command = 'nutdash-script-{} {} {}'.format(operation, device['node_id'], encoded)
     rc, text = run_remote(root, device, command, 15, output_limit=60000 if operation == 'preview' else 2048)
     if rc != 0:
-        raise ValueError(text or '节点无响应，请确认 SSH 可用且执行器已更新到 1.1.0')
+        raise ValueError(script_request_error(root, device, rc, text))
     prefix = 'NUTDASH_SCRIPT '
     for line in text.splitlines():
         if line.startswith(prefix):
