@@ -163,11 +163,15 @@ class Handler(BaseHTTPRequestHandler):
                 return True
         return self.authorize()
 
-    def device_script(self, name, path=None):
+    def device_script(self, name, path=None, operation="set"):
         device = next((node for node in self.app.plan_cfg['devices'] if node['name'] == name), None)
         if device is None or device.get('platform') not in ('linux', 'nas'):
             raise ValueError('请选择已登记的 Linux/NAS 节点')
-        return planlib.device_script_path(self.app.root, device, path)
+        started = time.monotonic()
+        result = planlib.device_script_path(self.app.root, device, path, operation=operation)
+        if operation == 'set':
+            self.app.remember_device_script(name, result['path'], started if path is None else time.monotonic())
+        return result
 
     def do_GET(self):
         try:
@@ -269,16 +273,21 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 4096:
                 raise ValueError('请求长度无效')
             change = json.loads(self.rfile.read(size))
-            if (not isinstance(change, dict) or set(change) != {'device', 'path'}
-                    or not isinstance(change['path'], str) or not isinstance(change['device'], str)):
+            if (not isinstance(change, dict) or set(change) - {'device', 'path', 'operation'}
+                    or not isinstance(change.get('path'), str) or not isinstance(change.get('device'), str)):
                 raise ValueError('请选择节点并输入脚本路径')
-            with self.app.plan_lock:
-                plan = self.app.plan
-                busy = plan['state'] == 'shutdown' and not plan.get('finished')
-            if busy:
-                return self.send(409, {'error': '关机任务正在执行，请在任务结束后修改路径'})
-            result = self.device_script(change['device'], change['path'])
-            self.app.store.audit('device_script_changed', '{}: {}'.format(change['device'], result['path'] or '恢复默认'))
+            operation = change.get('operation', 'set')
+            if operation not in ('set', 'test', 'preview'):
+                raise ValueError('未知的脚本操作')
+            if operation == 'set':
+                with self.app.plan_lock:
+                    plan = self.app.plan
+                    busy = plan['state'] == 'shutdown' and not plan.get('finished')
+                if busy:
+                    return self.send(409, {'error': '关机任务正在执行，请在任务结束后修改路径'})
+            result = self.device_script(change['device'], change['path'], operation)
+            if operation == 'set':
+                self.app.store.audit('device_script_changed', '{}: {}'.format(change['device'], result['path'] or '恢复默认'))
             return self.send(200, result)
         except (ValueError, OSError) as exc:
             return self.send(400, {'error': str(exc)})

@@ -52,6 +52,18 @@ function renderPlan() {
     definition('self-step', [['本机步骤', selfText(cur.self)]]);
   }
 }
+function renderDeviceRow(device) {
+  const probe = device.probe;
+  const online = !device.enabled ? badge('已停用') : !probe ? badge('检测中') :
+    probe.online ? badge('在线') : badge('离线','warn');
+  const ping = probe ? (probe.ping === null ? '无 ping' : probe.ping ? '通' : '不通') : '—';
+  const ssh = probe ? (probe.ssh_port ? '开放' : '不通') : '—';
+  const script = device.script_path || device.bat || device.platform;
+  const hint = device.script_path_default ? '<br><small>默认位置</small>' : '';
+  return '<tr><td>'+escape(device.name)+'</td><td>'+escape(device.ip)+':'+device.port+
+    '</td><td>'+online+'</td><td>'+ping+' / '+ssh+'</td><td><code>'+escape(device.user)+
+    ' · '+escape(script)+'</code>'+hint+'</td></tr>';
+}
 function renderStatus(s) {
   status = s; clockOffset = s.now - Date.now()/1000;
   const latest=s.latest, valid=latest?.valid, age=latest ? s.now-latest.ts : Infinity;
@@ -63,7 +75,8 @@ function renderStatus(s) {
   $('power-title').textContent=!fresh?'UPS 采样暂不可用':mode==='OB'?'UPS 正在电池供电':mode==='OL'?'市电供电正常':'正在确认供电状态';
   $('power-description').textContent=!fresh?(latest?.error||'后台正在等待有效读数；不会将通信中断当作断电。'):mode==='OB'?`断电检测于 ${when(s.machine.since)} · 已持续 ${Math.max(0,Math.round(s.now-s.machine.since))} 秒`:`最近采样 ${when(latest.ts)} · 状态 ${v['ups.status']||'—'}`;
   for (const [id,key] of [['input-voltage','input.voltage'],['output-voltage','output.voltage'],['load','ups.load'],['charge','battery.charge']]) $(id).textContent=fresh?(v[key]??'—'):'—';
-  $('devices-body').innerHTML = s.plan.devices.length ? s.plan.devices.map(d=>{const pr=d.probe;const st=!d.enabled?badge('已停用'):!pr?badge('检测中'):pr.online?badge('在线'):badge('离线','warn');const ping=pr?`${pr.ping===null?'无 ping':pr.ping?'通':'不通'} / ${pr.ssh_port?'开放':'不通'}`:'—';return `<tr><td>${escape(d.name)}</td><td>${escape(d.ip)}:${d.port}</td><td>${st}</td><td>${escape(ping)}</td><td><code>${escape(d.user)} · ${escape(d.bat || d.platform)}</code></td></tr>`;}).join('') : '<tr><td colspan="5">尚未配置设备。在数据目录中复制 shutdown/shutdown.example.json 为 shutdown/shutdown.json 并填写，详见数据目录 shutdown/README.md。</td></tr>';
+  $('devices-body').innerHTML = s.plan.devices.length ? s.plan.devices.map(renderDeviceRow).join('') :
+    '<tr><td colspan="5">尚未配置设备。详见数据目录 shutdown/README.md。</td></tr>';
   const threadText=Object.entries(s.threads).filter(([k])=>!k.startsWith('device-')).map(([k,v])=>`${k}: ${v?'运行':'停止'}`).join(' / ');
   definition('health',[['NUT 目标',settings?.ups_enabled===false?'采集已暂停':settings?.ups||'—'],['执行模式',s.mode==='live'?'实际执行':'演练 · 不执行 bat 和关机'],['后台任务',threadText],['低电量标志',s.machine.low?'LB':'未触发'],['笔记本节电',s.laptop_power?.power_saver?'节电中':s.laptop_power?.enabled?'待命':'—']]);
   const counts=Object.fromEntries(s.mail.map(r=>[r.status,r.count]));
@@ -159,13 +172,23 @@ function populateScriptNodes(devices) {
   select.replaceChildren(new Option('选择节点', ''), ...nodes.map(d=>new Option(d.name, d.name)));
   if (nodes.some(d=>d.name === previous)) select.value = previous;
 }
+const scriptButtons = ['device-script-test','device-script-preview','device-script-save'];
+function disableScriptActions(disabled) {
+  $('device-script-path').disabled = disabled;
+  scriptButtons.forEach(id=>{$(id).disabled=disabled;});
+}
+function clearDevicePreview() {
+  const preview = $('device-script-content');
+  preview.textContent = '';
+  preview.classList.add('hidden');
+}
 async function loadDeviceScript() {
   const select = $('device-script-node');
   const name = select.value;
   const input = $('device-script-path');
-  const save = $('device-script-save');
   const message = $('device-script-result');
-  input.disabled = save.disabled = true;
+  disableScriptActions(true);
+  clearDevicePreview();
   input.value = '';
   message.textContent = name ? '正在读取节点配置…' : '';
   if (!name) return;
@@ -174,31 +197,45 @@ async function loadDeviceScript() {
     if (select.value !== name) return;
     input.value = result.path;
     input.placeholder = result.default;
-    input.disabled = save.disabled = false;
+    disableScriptActions(false);
     message.textContent = '当前路径：'+(result.path || result.default);
   } catch (error) {
     if (select.value === name) message.textContent = error.message;
   }
 }
 $('device-script-node').addEventListener('change', loadDeviceScript);
+$('device-script-path').addEventListener('input', clearDevicePreview);
 $('device-script-form').addEventListener('submit', async event => {
   event.preventDefault();
   const select = $('device-script-node');
   const input = $('device-script-path');
-  const save = $('device-script-save');
   const message = $('device-script-result');
-  if (!select.value || save.disabled) return;
-  const request = {device: select.value, path: input.value};
-  select.disabled = input.disabled = save.disabled = true;
-  message.textContent = '正在在节点验证并保存…';
+  if (!select.value || input.disabled) return;
+  const operation = event.submitter?.value || 'test';
+  const request = {device: select.value, path: input.value, operation};
+  select.disabled = true;
+  disableScriptActions(true);
+  clearDevicePreview();
+  message.textContent = '正在联系节点…';
   try {
     const result = await api('device-script', {method:'POST', headers:{'Content-Type':'application/json'},
                                               body:JSON.stringify(request)});
-    message.textContent = '已保存：'+(result.path || result.default);
+    if (operation === 'set') {
+      message.textContent = '已保存：'+(result.path || result.default);
+      renderStatus(await api('status'));
+    } else if (operation === 'test') {
+      message.textContent = '路径、权限和 Bash 语法检查通过：'+result.tested;
+    } else {
+      const preview = $('device-script-content');
+      preview.textContent = result.preview;
+      preview.classList.remove('hidden');
+      message.textContent = '正在预览：'+result.tested+(result.truncated?'（仅显示前 8 KiB）':'');
+    }
   } catch (error) {
     message.textContent = error.message;
   } finally {
-    select.disabled = input.disabled = save.disabled = false;
+    select.disabled = false;
+    disableScriptActions(false);
   }
 });
 async function loadPlan(){

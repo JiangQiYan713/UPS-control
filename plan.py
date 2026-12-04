@@ -22,6 +22,7 @@ import time
 CONFIG_RELATIVE = 'shutdown/shutdown.json'
 KEY_RELATIVE = 'shutdown/id_ed25519'
 KNOWN_HOSTS_RELATIVE = 'shutdown/known_hosts'
+DEFAULT_LINUX_SCRIPT = '/opt/ups-node/safe_shutdown.sh'
 DEFAULTS = {'mode': 'dry-run', 'countdown_seconds': 300, 'low_battery_immediate': True,
             'device_wait_seconds': 600, 'check_interval_seconds': 5, 'offline_confirm_checks': 3,
             'command_timeout_seconds': 30, 'retry_seconds': 30}
@@ -158,7 +159,7 @@ def ssh_command(root, device, remote):
             '{}@{}'.format(device['user'], device['ip']), remote]
 
 
-def run_remote(root, device, remote, timeout):
+def run_remote(root, device, remote, timeout, *, output_limit=500):
     """返回 (returncode 或 None=超时, 输出文本)。"""
     if not shutil.which('ssh'):
         return 255, '本机没有 ssh 命令（请安装 openssh-client）'
@@ -168,7 +169,7 @@ def run_remote(root, device, remote, timeout):
     except subprocess.TimeoutExpired:
         return None, ''
     text = (decode(p.stdout) + '\n' + decode(p.stderr)).strip()
-    return p.returncode, text[-500:]
+    return p.returncode, text[-output_limit:]
 
 
 def bat_command(device):
@@ -232,7 +233,7 @@ def check_device(root, device, timeout=20):
     return run_remote(root, device, 'cmd /c dir /b "{}"'.format(device['bat']), timeout)
 
 
-def device_script_path(root, device, path=None):
+def device_script_path(root, device, path=None, *, operation='set'):
     if path is None:
         command = 'nutdash-script-get ' + device['node_id']
     else:
@@ -240,16 +241,26 @@ def device_script_path(root, device, path=None):
                 ord(char) < 32 or ord(char) == 127 for char in path):
             raise ValueError('脚本路径格式无效')
         encoded = base64.urlsafe_b64encode(path.encode('utf-8')).decode('ascii') if path else '-'
-        command = 'nutdash-script-set {} {}'.format(device['node_id'], encoded)
-    rc, text = run_remote(root, device, command, 15)
+        command = 'nutdash-script-{} {} {}'.format(operation, device['node_id'], encoded)
+    rc, text = run_remote(root, device, command, 15, output_limit=60000 if operation == 'preview' else 2048)
     if rc != 0:
         raise ValueError(text or '节点无响应，请确认 SSH 可用且执行器已更新到 1.1.0')
     prefix = 'NUTDASH_SCRIPT '
     for line in text.splitlines():
         if line.startswith(prefix):
             reply = json.loads(line[len(prefix):])
-            if isinstance(reply, dict) and all(isinstance(reply.get(key), str) for key in ('path', 'default')):
-                return {key: reply[key] for key in ('path', 'default')}
+            if not isinstance(reply, dict):
+                break
+            keys = ['path', 'default']
+            if operation in ('test', 'preview'):
+                keys.append('tested')
+            if operation == 'preview':
+                keys.append('preview')
+            if all(isinstance(reply.get(key), str) for key in keys):
+                result = {key: reply[key] for key in keys}
+                if operation == 'preview':
+                    result['truncated'] = reply.get('truncated') is True
+                return result
     raise ValueError('节点未返回脚本路径，请确认执行器已更新到 1.1.0')
 
 

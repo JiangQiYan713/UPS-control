@@ -242,6 +242,15 @@ class NutdashTests(unittest.TestCase):
             return base64.urlsafe_b64encode(str(path).encode()).decode()
         with patch.object(actions, 'ROOT', self.root), patch.object(manage, 'HOME', self.root), patch.dict(
                 sys.modules, {'manage': manage}), patch.object(actions, 'validate_linux_script', side_effect=Path):
+            with patch('builtins.print') as output:
+                actions.script_operation(encode(valid), 'test')
+                result = json.loads(output.call_args.args[0].split(' ', 1)[1])
+                self.assertEqual(result['tested'], str(valid))
+                self.assertEqual(actions.linux_script_path(), '')
+                actions.script_operation(encode(valid), 'preview')
+                result = json.loads(output.call_args.args[0].split(' ', 1)[1])
+                self.assertEqual(result['preview'], valid.read_text())
+                self.assertFalse(result['truncated'])
             actions.script_operation(encode(valid))
             self.assertEqual(actions.linux_script_path(), str(valid))
             with self.assertRaises(actions.subprocess.CalledProcessError):

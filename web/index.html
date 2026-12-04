@@ -69,7 +69,7 @@
 </div>
 <div class="panel">
 <div class="panel-heading"><div><h2>关机设备列表</h2><p>每 30 秒检测一次（ping 或 SSH 端口有响应即为在线）。列表在 shutdown/shutdown.json 中配置。</p></div></div>
-<div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>当前</th><th>ping / SSH 端口</th><th>关机 bat</th></tr></thead><tbody id="devices-body"></tbody></table></div>
+<div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>当前</th><th>ping / SSH 端口</th><th>关机脚本</th></tr></thead><tbody id="devices-body"></tbody></table></div>
 </div>
 <div class="panel">
 <div class="panel-heading">
@@ -113,8 +113,13 @@
 <label for="device-script-path">脚本绝对路径</label>
 <input id="device-script-path" type="text" placeholder="/opt/ups-node/safe_shutdown.sh" maxlength="240" disabled>
 <p>留空后保存可恢复默认路径。默认脚本缺失时，使用系统关机。</p>
-<button id="device-script-save" type="submit" disabled>保存路径</button>
+<div class="toolbar">
+<button id="device-script-test" type="submit" value="test" disabled>测试路径</button>
+<button id="device-script-preview" type="submit" value="preview" disabled>预览脚本</button>
+<button id="device-script-save" type="submit" value="set" disabled>保存路径</button>
+</div>
 <p id="device-script-result" role="status" aria-live="polite"></p>
+<pre id="device-script-content" class="code-editor hidden" aria-label="节点脚本预览"></pre>
 </form>
 </div>
 <div class="panel"><h2>安全关机策略</h2><dl id="plan-config"></dl></div>

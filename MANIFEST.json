@@ -4,13 +4,13 @@
   "files": [
     {
       "path": "README.md",
-      "size": 34457,
-      "sha256": "1312a7ed60f46b24632aeeccca0b58b0541685b0a246c16f5f735e18c9c72a6d"
+      "size": 34551,
+      "sha256": "d111f4820b23b946e8817f39b485d748fb93777a897a0d118312a65e2c4e308b"
     },
     {
       "path": "app.py",
-      "size": 32443,
-      "sha256": "1e26295e50df8788e3c36f778974e72186dd7165da65380b4e276766d31bc8bf"
+      "size": 32982,
+      "sha256": "2e0f2ebda9c48ec984a9fdec04f93466690536e4e81829d518d89be8b2b52e5f"
     },
     {
       "path": "autostart.sh",
@@ -24,13 +24,13 @@
     },
     {
       "path": "core.py",
-      "size": 48079,
-      "sha256": "ffe11566de392067aaf6aa750feda3baeabdeef2a72f3e168d19ce89dd1be15f"
+      "size": 49541,
+      "sha256": "6bd2b8151fddadf61af3d0d0cf9a427cae8ca698105fb9733019f00d087e0bf9"
     },
     {
       "path": "docs/VALIDATION.md",
-      "size": 10478,
-      "sha256": "c45d3a26634056524dfb68f319a558978848f699c30bd432e8e7c010fae6c5d1"
+      "size": 10508,
+      "sha256": "2462844088cc9eced8f66676c83f4b6524be6912c67f805af4650687c40d91fe"
     },
     {
       "path": "import-old.sh",
@@ -74,8 +74,8 @@
     },
     {
       "path": "node/actions.py",
-      "size": 6194,
-      "sha256": "a6c1d8c9c6545d812ee4c3bc6c6e217d13cfa6cee752d3370435f66b6fb2f8ca"
+      "size": 6823,
+      "sha256": "fb9da65bb6451a51d36dde9b5038c3b4dab554150baed5c4981d0c6cd6ef3b77"
     },
     {
       "path": "node/manage.py",
@@ -99,8 +99,8 @@
     },
     {
       "path": "plan.py",
-      "size": 16863,
-      "sha256": "a955351e3433f6a6b770eb9c82e1b06632c5ece8131e1214a813fabe0568b91b"
+      "size": 17395,
+      "sha256": "e59b4e0f56fde4052a104be31a977b63adbee89703ea5a1dcce54d849cec926b"
     },
     {
       "path": "restore_legacy.py",
@@ -184,13 +184,13 @@
     },
     {
       "path": "tests/test_nutdash.py",
-      "size": 14332,
-      "sha256": "0d72b15911fb61a8230bc649c026920f357032be9fb114294ce6624e68b2c850"
+      "size": 14927,
+      "sha256": "1b7f5802e98fbf7010aeb7319c697b680e9d1af98ffe3e6303d528c33cd246a6"
     },
     {
       "path": "tests/test_system.py",
-      "size": 47498,
-      "sha256": "f27fc520b971197b13374250c9aa0f895338cff21601c9d88668fcd605d45ca1"
+      "size": 48598,
+      "sha256": "46ec2fdc61befc4a4a3a25fdc793e6b83483e1c6be0cf9ebe789fcacb12c5482"
     },
     {
       "path": "uninstall.sh",
@@ -214,13 +214,13 @@
     },
     {
       "path": "web/app.js",
-      "size": 23018,
-      "sha256": "8f6b75282cf7300eb88f7c445ce36b927e092c63ab8285bb0352eef4543094d0"
+      "size": 24197,
+      "sha256": "68e6d68d3eeaf82a509af0b6d556a997ceb0510ae9b535181462bfa0ddd0320d"
     },
     {
       "path": "web/index.html",
-      "size": 9575,
-      "sha256": "a676175fc8d1919f6437133363c53c2897b4a499794682a43c96cb7282226139"
+      "size": 9902,
+      "sha256": "4505fdc35257a751b8c098321d03c9b5d328d16eded91c7fef760b3731180f6b"
     },
     {
       "path": "web/style.css",

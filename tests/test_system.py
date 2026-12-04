@@ -523,6 +523,7 @@ class TestSystem(unittest.TestCase):
         from node_distribution import UPDATE_FILE, update_token
         self.with_plan(devices=[{'name': 'linux-node', 'ip': '192.0.2.8', 'user': 'root',
                                  'node_id': 'a' * 32, 'platform': 'linux'}])
+        self.assertEqual(self.app.plan_status()['devices'][0]['script_path'], '/opt/ups-node/safe_shutdown.sh')
         token = update_token(self.root)
         (self.root / UPDATE_FILE).write_bytes(b'{"signed":"fixture"}')
         cert, key = self.root / 'cert.pem', self.root / 'key.pem'
@@ -572,6 +573,19 @@ class TestSystem(unittest.TestCase):
                     self.assertEqual(response.status, 200)
                     self.assertEqual(json.loads(response.read()), result)
                     self.assertEqual(remote.call_args.args[2], result['path'])
+                    selected = self.app.plan_status()['devices'][0]
+                    self.assertEqual(selected['script_path'], result['path'])
+                    self.assertFalse(selected['script_path_default'])
+                    browser_result = {**result, 'tested': result['path'], 'preview': '#!/bin/bash', 'truncated': False}
+                    remote.return_value = browser_result
+                    for operation in ('test', 'preview'):
+                        payload = json.dumps({**json.loads(request), 'operation': operation})
+                        client.request('POST', endpoint, payload, {**headers, **action})
+                        response = client.getresponse()
+                        self.assertEqual(response.status, 200)
+                        self.assertEqual(json.loads(response.read())['tested'], result['path'])
+                        self.assertEqual(remote.call_args.kwargs['operation'], operation)
+                    remote.return_value = result
                     client.request('GET', endpoint + '?device=linux-node', headers=headers)
                     response = client.getresponse()
                     self.assertEqual(response.status, 200)

@@ -218,6 +218,7 @@ class Controller:
         self.closed = False
         self.request_exit = None   # app.py 设置：安全关机完成后关闭自身服务
         self.device_status = {}
+        self.device_scripts = {}
         self.sequence_pending = False
         self.plan_lock = threading.RLock()
         self.load_matrix()
@@ -813,6 +814,26 @@ class Controller:
         if self.request_exit:
             self.request_exit()
 
+    def remember_device_script(self, name, path, observed_at):
+        with self.plan_lock:
+            previous_at, previous_path = self.device_scripts.get(name, (0, None))
+            if observed_at >= previous_at:
+                self.device_scripts[name] = (observed_at, previous_path if path is None else path)
+
+    def refresh_device_script(self, device):
+        name = device['name']
+        now = time.monotonic()
+        with self.plan_lock:
+            last, _ = self.device_scripts.get(name, (0, None))
+        if last and now - last < 120:
+            return
+        try:
+            outcome = planlib.device_script_path(self.root, device)
+        except (OSError, ValueError):
+            self.remember_device_script(name, None, now)
+        else:
+            self.remember_device_script(name, outcome['path'], now)
+
     def device_loop(self):
         """每 30 秒检测一次设备是否在线，供网页显示。"""
         while not self.stop.is_set():
@@ -820,7 +841,10 @@ class Controller:
                 devices = [d for d in self.plan_cfg['devices'] if d['enabled']]
                 results = {}
                 def check(d):
-                    results[d['name']] = planlib.probe(d)
+                    probe = planlib.probe(d)
+                    results[d['name']] = probe
+                    if probe['ssh_port'] and d.get('platform') in ('linux', 'nas'):
+                        self.refresh_device_script(d)
                 workers = [threading.Thread(target=check, args=(d,), daemon=True) for d in devices]
                 for t in workers:
                     t.start()
@@ -834,13 +858,18 @@ class Controller:
     def plan_status(self):
         with self.plan_lock:
             current = copy.deepcopy(self.plan)
+            scripts = {name: path for name, (_, path) in self.device_scripts.items()}
         cfg = self.plan_cfg
         return {'current': current, 'error': self.plan_error, 'configured': cfg['configured'],
                 'mode': 'dry-run' if self.plan_error else cfg['mode'],
                 'countdown_seconds': cfg['countdown_seconds'], 'device_wait_seconds': cfg['device_wait_seconds'],
                 'low_battery_immediate': cfg['low_battery_immediate'],
                 'devices': [dict(name=d['name'], ip=d['ip'], user=d['user'], bat=d['bat'], platform=d.get('platform', 'win'), port=d['port'],
-                                 enabled=d['enabled'], foreground=d['foreground'], probe=self.device_status.get(d['name'])) for d in cfg['devices']]}
+                                 enabled=d['enabled'], foreground=d['foreground'], probe=self.device_status.get(d['name']),
+                                 script_path=scripts.get(d['name']) or planlib.DEFAULT_LINUX_SCRIPT
+                                 if d.get('platform') in ('linux', 'nas') else d['bat'],
+                                 script_path_default=d.get('platform') in ('linux', 'nas') and not scripts.get(d['name']))
+                            for d in cfg['devices']]}
 
     def status(self):
         return {'version': VERSION, 'root': str(self.root), 'data_dir': str(self.root), 'package_dir': str(self.package), 'latest': self.latest, 'now': time.time(),

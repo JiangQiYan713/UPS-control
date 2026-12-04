@@ -52,25 +52,43 @@ def validate_linux_script(value):
     return path
 
 
-def script_operation(encoded=None):
+def script_argument(encoded):
+    try:
+        value = '' if encoded == '-' else base64.b64decode(encoded, altchars=b'-_', validate=True).decode('utf-8')
+    except (UnicodeError, binascii.Error):
+        raise ValueError('脚本路径编码无效') from None
+    if len(value.encode('utf-8')) > 240 or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError('脚本路径格式无效')
+    return value
+
+
+def check_script(path):
+    script = validate_linux_script(str(path))
+    subprocess.run(['/bin/bash', '-n', str(script)], check=True, timeout=6)
+    return script
+
+
+def script_operation(encoded=None, operation='set'):
     if os.name == 'nt':
-        raise ValueError('仅 Linux/NAS 节点支持修改脚本路径')
-    if encoded is not None:
-        from manage import atomic, lock
-        try:
-            value = '' if encoded == '-' else base64.b64decode(encoded, altchars=b'-_', validate=True).decode('utf-8')
-        except (UnicodeError, binascii.Error):
-            raise ValueError('脚本路径编码无效') from None
-        if len(value.encode('utf-8')) > 240 or any(ord(char) < 32 or ord(char) == 127 for char in value):
-            raise ValueError('脚本路径格式无效')
-        with lock('shutdown.lock'):
-            if value:
-                script = validate_linux_script(value)
-                subprocess.run(['/bin/bash', '-n', str(script)], check=True, timeout=6)
-            atomic(ROOT / 'script-path.json', json.dumps({'path': value}).encode('utf-8'))
-    chosen = linux_script_path()
+        raise ValueError('仅 Linux/NAS 节点支持此脚本操作')
     default = ROOT / 'safe_shutdown.sh'
-    print('NUTDASH_SCRIPT ' + json.dumps({'path': chosen, 'default': str(default)}, ensure_ascii=False))
+    details = {}
+    if encoded is not None:
+        value = script_argument(encoded)
+        if operation == 'set':
+            from manage import atomic, lock
+            with lock('shutdown.lock'):
+                if value:
+                    check_script(value)
+                atomic(ROOT / 'script-path.json', json.dumps({'path': value}).encode('utf-8'))
+        else:
+            script = check_script(value or default)
+            details['tested'] = str(script)
+            if operation == 'preview':
+                with script.open('rb') as source:
+                    content = source.read(8193)
+                details.update(preview=content[:8192].decode('utf-8', errors='replace'), truncated=len(content) > 8192)
+    print('NUTDASH_SCRIPT ' + json.dumps(dict(path=linux_script_path(), default=str(default), **details)))
     return 0
 
 
@@ -108,9 +126,10 @@ def main():
     command = os.environ.get('SSH_ORIGINAL_COMMAND', '')
     if command == 'nutdash-script-get ' + config['node_id']:
         return script_operation()
-    prefix = 'nutdash-script-set ' + config['node_id'] + ' '
-    if command.startswith(prefix) and len(command) <= len(prefix) + 320:
-        return script_operation(command[len(prefix):])
+    for operation in ('set', 'test', 'preview'):
+        prefix = 'nutdash-script-{} {} '.format(operation, config['node_id'])
+        if command.startswith(prefix) and len(command) <= len(prefix) + 320:
+            return script_operation(command[len(prefix):], operation)
     local, binary = local_command()
     if command == 'nutdash-check ' + config['node_id']:
         if local.exists() and not windows:
