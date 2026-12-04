@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "homeserver": "https://matrix.example.org",
+  "user": "@upsbot:example.org",
+  "password": "机器人账号的密码",
+  "room": "!AbCdEfGhIjKlMnOp:example.org",
+  "events": [
+    "power_on_battery",
+    "power_restored",
+    "low_battery",
+    "communication_lost",
+    "communication_restored",
+    "safe_shutdown_started",
+    "safe_shutdown_finished",
+    "safe_shutdown_interrupted",
+    "automation_result"
+  ],
+  "msgtype": "m.text",
+  "verify_tls": true
+}

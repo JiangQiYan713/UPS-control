@@ -1,0 +1,196 @@
+'use strict';
+const $ = id => document.getElementById(id);
+let settings = null, scripts = {}, samples = [], currentPage = 'overview', status = null, clockOffset = 0;
+const escape = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const when = ts => ts ? new Date(ts * 1000).toLocaleString('zh-CN', {hour12:false}) : '—';
+const badge = (text, cls='') => `<span class="badge ${cls}">${escape(text)}</span>`;
+const serverNow = () => Date.now()/1000 + clockOffset;
+const span = sec => sec >= 60 && sec % 60 === 0 ? `${sec/60} 分钟` : sec >= 60 ? `${Math.floor(sec/60)} 分 ${sec%60} 秒` : `${sec} 秒`;
+const selfText = st => { const label = selfStates[st?.status] || '—'; return st?.detail && st.detail !== label ? `${label} · ${st.detail}` : label; };
+const mmss = sec => { sec=Math.max(0,Math.ceil(sec)); return `${String(Math.floor(sec/60)).padStart(2,'0')}:${String(sec%60).padStart(2,'0')}`; };
+const deviceStates = {pending:['等待开始',''],checking:['检测中',''],sending:['正在执行 bat','warn'],sent:['已执行 bat · 等待关机','warn'],failed:['发送失败 · 重试中','bad'],confirming:['确认离线中','warn'],offline:['已关机',''],timeout:['超时未关机','bad'],'dry-run':['演练 · 未执行','']};
+const jobStates = {pending:'等待执行',running:'执行中',done:'成功',failed:'失败','dry-run':'演练 · 未执行',skipped:'已跳过',unknown:'中断 · 结果未知',handed_off:'已交给系统关机（数据库已断开）'};
+const selfStates = {waiting:'等待其他设备关机',notifying:'发送通知',before_shutdown:'执行 before_shutdown.sh',shutting_down:'断开数据库 · 关闭本机',done:'已完成',failed:'失败'};
+async function api(path) {
+  const response = await fetch('/api/'+path,{cache:'no-store'});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || '请求失败');
+  return result;
+}
+function definition(id, pairs) { $(id).innerHTML = pairs.map(([k,v])=>`<div><dt>${escape(k)}</dt><dd>${escape(v)}</dd></div>`).join(''); }
+
+function renderPlan() {
+  if (!status) return;
+  const p = status.plan, cur = p.current, n = p.devices.filter(d=>d.enabled).length;
+  const banner = $('plan-banner');
+  $('plan-mode').textContent = p.error ? '配置错误 · 按演练处理' : p.mode==='live' ? '实际执行' : '演练模式';
+  $('plan-mode').className = 'badge ' + (p.error ? 'bad' : p.mode==='live' ? 'warn' : '');
+  if (cur.state === 'countdown') {
+    banner.className = 'plan-banner countdown';
+    $('plan-state').textContent = '断电倒计时中';
+    $('plan-timer').textContent = mmss(cur.deadline - serverNow());
+    $('plan-detail').textContent = `市电断开于 ${when(cur.started)}。倒计时内恢复供电将自动取消；结束后进入安全关机（${n} 台设备）。`;
+  } else if (cur.state === 'shutdown') {
+    const devs = Object.values(cur.devices || {}), done = devs.filter(d=>['offline','dry-run'].includes(d.status)).length;
+    const finished = cur.finished && cur.dry_run;
+    banner.className = 'plan-banner shutdown';
+    $('plan-state').textContent = finished ? '安全关机演练已完成' : '安全关机进行中' + (cur.dry_run ? '（演练）' : '');
+    $('plan-timer').textContent = `${done} / ${devs.length} 台已关机`;
+    $('plan-detail').textContent = `${cur.reason}，开始于 ${when(cur.started)}。恢复供电不会中止此流程。当前：${selfText(cur.self)}`;
+  } else {
+    banner.className = 'plan-banner idle';
+    $('plan-state').textContent = '无任务计划';
+    $('plan-timer').textContent = '';
+    $('plan-detail').textContent = p.error ? '安全关机配置有误：' + p.error : `市电断开后开始 ${span(p.countdown_seconds)}倒计时；超时将安全关闭 ${n} 台设备和本机。`;
+  }
+  const show = cur.state === 'shutdown';
+  $('plan-progress').classList.toggle('hidden', !show);
+  if (show) {
+    $('progress-body').innerHTML = Object.entries(cur.devices||{}).map(([name,d])=>{const [t,c]=deviceStates[d.status]||[d.status,''];return `<tr><td>${escape(name)}</td><td>${escape(d.ip)}</td><td>${badge(t,c)}</td><td>${escape(d.detail)}</td><td>${escape(when(d.ts))}</td></tr>`;}).join('') || '<tr><td colspan="5">列表中没有设备，直接进入本机关机步骤。</td></tr>';
+    const left = cur.wait_deadline - serverNow();
+    $('plan-progress-note').textContent = cur.finished ? '其他设备阶段已结束。' : `恢复供电不会中止此流程。最多再等待 ${mmss(left)}，超时仍未关机的设备将被记录，本机照常关机。`;
+    definition('self-step', [['本机步骤', selfText(cur.self)]]);
+  }
+}
+function renderStatus(s) {
+  status = s; clockOffset = s.now - Date.now()/1000;
+  const latest=s.latest, valid=latest?.valid, age=latest ? s.now-latest.ts : Infinity;
+  const fresh=valid && age<Math.max(15,(settings?.poll_seconds||2)*3);
+  const v=latest?.values || {};
+  $('connection').textContent=fresh?'采集正常':latest?'采样异常 / 过期':'等待采样';
+  $('connection').className='badge'+(fresh?'':' warn');
+  const mode=s.machine.mode;
+  $('power-title').textContent=!fresh?'UPS 采样暂不可用':mode==='OB'?'UPS 正在电池供电':mode==='OL'?'市电供电正常':'正在确认供电状态';
+  $('power-description').textContent=!fresh?(latest?.error||'后台正在等待有效读数；不会将通信中断当作断电。'):mode==='OB'?`断电检测于 ${when(s.machine.since)} · 已持续 ${Math.max(0,Math.round(s.now-s.machine.since))} 秒`:`最近采样 ${when(latest.ts)} · 状态 ${v['ups.status']||'—'}`;
+  for (const [id,key] of [['input-voltage','input.voltage'],['output-voltage','output.voltage'],['load','ups.load'],['charge','battery.charge']]) $(id).textContent=fresh?(v[key]??'—'):'—';
+  $('devices-body').innerHTML = s.plan.devices.length ? s.plan.devices.map(d=>{const pr=d.probe;const st=!d.enabled?badge('已停用'):!pr?badge('检测中'):pr.online?badge('在线'):badge('离线','warn');const ping=pr?`${pr.ping===null?'无 ping':pr.ping?'通':'不通'} / ${pr.ssh_port?'开放':'不通'}`:'—';return `<tr><td>${escape(d.name)}</td><td>${escape(d.ip)}:${d.port}</td><td>${st}</td><td>${escape(ping)}</td><td><code>${escape(d.user)} · ${escape(d.bat)}</code></td></tr>`;}).join('') : '<tr><td colspan="5">尚未配置设备。在数据目录中复制 shutdown/shutdown.example.json 为 shutdown/shutdown.json 并填写，详见数据目录 shutdown/README.md。</td></tr>';
+  const threadText=Object.entries(s.threads).filter(([k])=>!k.startsWith('device-')).map(([k,v])=>`${k}: ${v?'运行':'停止'}`).join(' / ');
+  definition('health',[['NUT 目标',settings?.ups||'—'],['执行模式',s.mode==='live'?'实际执行':'演练 · 不执行 bat 和关机'],['后台任务',threadText],['低电量标志',s.machine.low?'LB':'未触发']]);
+  const counts=Object.fromEntries(s.mail.map(r=>[r.status,r.count]));
+  const mx=s.matrix||{};
+  definition('mail-health',[['Matrix 通知',mx.error?'配置错误：'+mx.error:mx.enabled?'已启用 · '+mx.room:'未配置 / 未启用'],['邮件通知',settings?.smtp.enabled?'已启用':'未配置 / 未启用'],['等待 / 重试',counts.pending||0],['已发送',counts.sent||0]]);
+  $('data-path').textContent=s.data_dir; $('package-path').textContent=s.package_dir; document.querySelectorAll('.data-dir').forEach(e=>e.textContent=s.data_dir); $('version').textContent='PORTABLE / v'+s.version;
+  renderPlan();
+}
+// ---- 折线图：按容器实际像素宽度绘制（手机上文字不会被缩小），鼠标悬停 / 手指滑动显示该时间点数值 ----
+const METRICS={'input.voltage':['输入电压','V'],'output.voltage':['输出电压','V'],'battery.voltage':['电池电压','V'],'battery.charge':['电池电量','%'],'ups.load':['负载','%']};
+const NS='http://www.w3.org/2000/svg';
+let chart=null, hoverTs=null, tipPinned=false;
+const fullTime=ts=>new Date(ts*1000).toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+const fmtNum=v=>Math.abs(v)>=100?v.toFixed(0):Math.abs(v)>=10?v.toFixed(1).replace(/\.0$/,''):v.toFixed(2).replace(/\.?0+$/,'');
+function renderChart() {
+  const svg=$('chart'), wrap=$('chart-wrap'), metric=$('metric').value, [label,unit]=METRICS[metric];
+  const W=Math.max(280,Math.round(wrap.clientWidth||1000)), small=W<560, H=small?220:270;
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`); svg.style.height=H+'px';
+  const pts=[];
+  for(const s of samples){ const v=s.valid?Number(s.values[metric]):NaN; pts.push(Number.isFinite(v)?{ts:s.ts,v,raw:s.values[metric],status:s.values['ups.status'],count:s.count}:{ts:s.ts,gap:true}); }
+  const valid=pts.filter(p=>!p.gap);
+  if(!valid.length){ chart=null; hideTip(); svg.innerHTML=`<text class="c-empty" x="${W/2}" y="${H/2}" text-anchor="middle">该时间范围内尚无有效采样</text>`; $('chart-info').textContent='服务运行后会持续累积历史数据。'; return; }
+  let min=Math.min(...valid.map(p=>p.v)), max=Math.max(...valid.map(p=>p.v)); const pad=Math.max((max-min)*.2,1);
+  min=Math.max(0,min-pad); max=max+pad; if(unit==='%') max=Math.min(Math.max(max,min+1),105);
+  const left=small?42:58, right=small?12:22, top=24, bottom=small?30:34, pw=W-left-right, ph=H-top-bottom;
+  const first=samples[0].ts, last=samples.at(-1).ts, span_=Math.max(last-first,1);
+  const x=t=>left+(t-first)/span_*pw, y=v=>top+ph-(v-min)/(max-min)*ph;
+  let g=`<defs><linearGradient id="c-grad" x1="0" x2="0" y1="0" y2="1"><stop class="c-stop-a" offset="0"/><stop class="c-stop-b" offset="1"/></linearGradient></defs>`;
+  const rows=small?4:5;
+  for(let i=0;i<rows;i++){ const n=min+(max-min)*i/(rows-1), yy=y(n).toFixed(1); g+=`<line class="c-grid" x1="${left}" y1="${yy}" x2="${W-right}" y2="${yy}"/><text class="c-text" x="${left-8}" y="${+yy+4}" text-anchor="end">${fmtNum(n)}</text>`; }
+  g+=`<text class="c-text" x="${left}" y="${top-10}" text-anchor="start">${escape(label)}（${unit}）</text>`;
+  const ticks=small?3:6, longRange=span_>36*3600;
+  for(let i=0;i<ticks;i++){ const p=i/(ticks-1), t=first+span_*p, d=new Date(t*1000);
+    const text=longRange?d.toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):d.toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false});
+    g+=`<text class="c-text" x="${(left+pw*p).toFixed(1)}" y="${H-8}" text-anchor="${i===0?'start':i===ticks-1?'end':'middle'}">${escape(text)}</text>`; }
+  let line='', area='', seg=[];
+  const flush=()=>{ if(!seg.length)return; line+=seg.map((p,i)=>`${i?'L':'M'}${x(p.ts).toFixed(1)},${y(p.v).toFixed(1)}`).join(''); if(seg.length>1) area+=`M${x(seg[0].ts).toFixed(1)},${top+ph}`+seg.map(p=>`L${x(p.ts).toFixed(1)},${y(p.v).toFixed(1)}`).join('')+`L${x(seg.at(-1).ts).toFixed(1)},${top+ph}Z`; seg=[]; };
+  for(const p of pts){ if(p.gap) flush(); else seg.push(p); } flush();
+  g+=`<path class="c-area" d="${area}"/><path class="c-line" d="${line}"/>`;
+  g+=`<g class="c-cross" visibility="hidden"><line x1="0" x2="0" y1="${top}" y2="${top+ph}"/><circle r="5" cx="0" cy="0"/></g>`;
+  g+=`<rect class="c-hit" x="${left}" y="${top}" width="${pw}" height="${ph}"/>`;
+  svg.innerHTML=g;
+  chart={valid,x,y,left,pw,W,label,unit,first,span_};
+  $('chart-info').textContent=`此视图包含 ${samples.reduce((s,r)=>s+r.count,0).toLocaleString()} 条原始采样，按 ${samples.length} 个时间段显示；${matchMedia('(hover:hover)').matches?'鼠标悬停':'手指点按或左右滑动'}查看该时间点数值。`;
+  if(hoverTs!==null) showTip(nearest(hoverTs)); else hideTip();
+}
+function nearest(ts){ const a=chart.valid; let lo=0, hi=a.length-1; while(hi-lo>1){ const m=(lo+hi)>>1; if(a[m].ts<ts) lo=m; else hi=m; } return Math.abs(a[lo].ts-ts)<=Math.abs(a[hi].ts-ts)?a[lo]:a[hi]; }
+function showTip(p){
+  if(!chart||!p) return hideTip();
+  const svg=$('chart'), cross=svg.querySelector('.c-cross'), tip=$('chart-tip'), cx=chart.x(p.ts), cy=chart.y(p.v);
+  cross.setAttribute('visibility','visible'); cross.querySelector('line').setAttribute('x1',cx); cross.querySelector('line').setAttribute('x2',cx);
+  const c=cross.querySelector('circle'); c.setAttribute('cx',cx); c.setAttribute('cy',cy);
+  tip.innerHTML=`<b>${escape(chart.label)} ${escape(p.raw)}${escape(chart.unit)}</b><span>时间 ${escape(fullTime(p.ts))}</span><span>UPS 状态 ${escape(p.status||'—')}${p.count>1?` · 该时段 ${p.count} 条采样`:''}</span>`;
+  tip.classList.remove('hidden');
+  const scale=svg.getBoundingClientRect().width/chart.W, px=cx*scale, half=tip.offsetWidth/2, wrapW=$('chart-wrap').clientWidth;
+  tip.style.left=Math.min(Math.max(px,half+2),wrapW-half-2)+'px';
+  tip.style.top=(cy*scale>110?6:Math.min(cy*scale+16,$('chart-wrap').clientHeight-tip.offsetHeight-4))+'px';
+}
+function hideTip(){ hoverTs=null; tipPinned=false; $('chart-tip').classList.add('hidden'); const c=$('chart').querySelector('.c-cross'); if(c) c.setAttribute('visibility','hidden'); }
+function pointAt(ev){ if(!chart) return null; const r=$('chart').getBoundingClientRect(); const sx=(ev.clientX-r.left)*chart.W/r.width; const t=chart.first+(Math.min(Math.max(sx,chart.left),chart.left+chart.pw)-chart.left)/chart.pw*chart.span_; return nearest(t); }
+function track(ev){ const p=pointAt(ev); if(!p) return; hoverTs=p.ts; showTip(p); }
+$('chart').addEventListener('pointermove',track);
+$('chart').addEventListener('pointerdown',ev=>{ tipPinned=ev.pointerType!=='mouse'; track(ev); });
+$('chart').addEventListener('pointerleave',ev=>{ if(ev.pointerType==='mouse'&&!tipPinned) hideTip(); });
+document.addEventListener('pointerdown',ev=>{ if(tipPinned&&!$('chart-wrap').contains(ev.target)) hideTip(); });
+$('chart').addEventListener('keydown',ev=>{ if(!chart||!['ArrowLeft','ArrowRight'].includes(ev.key)) return; ev.preventDefault(); const a=chart.valid; let i=hoverTs===null?a.length-1:a.indexOf(nearest(hoverTs)); i=Math.min(a.length-1,Math.max(0,i+(ev.key==='ArrowLeft'?-1:1))); hoverTs=a[i].ts; showTip(a[i]); });
+$('chart').addEventListener('blur',()=>{ if(!tipPinned) hideTip(); });
+let resizeFrame=0;
+const onResize=()=>{ cancelAnimationFrame(resizeFrame); resizeFrame=requestAnimationFrame(()=>{ if(currentPage==='overview') renderChart(); }); };
+if(window.ResizeObserver) new ResizeObserver(onResize).observe($('chart-wrap')); else window.addEventListener('resize',onResize);
+async function loadSamples(){ samples=await api('samples?hours='+$('hours').value); $('export').href='/api/export.csv?hours='+$('hours').value; renderChart(); }
+
+// ---- 主题：默认白 / 默认黑 / 甜酷日间 / 甜酷夜间，保存在本浏览器 ----
+function applyTheme(theme){
+  document.documentElement.setAttribute('data-theme',theme);
+  try{ localStorage.setItem('ups-theme',theme); }catch(e){}
+  document.querySelectorAll('.theme-switch button').forEach(b=>b.setAttribute('aria-checked',String(b.dataset.theme===theme)));
+  const meta=document.querySelector('meta[name=theme-color]'); if(meta) meta.setAttribute('content',getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()||'#f4f7f4');
+}
+document.querySelectorAll('.theme-switch button').forEach(b=>b.onclick=()=>applyTheme(b.dataset.theme));
+applyTheme(document.documentElement.getAttribute('data-theme')||'light');
+async function loadEvents(){
+  const [events,deliveries]=await Promise.all([api('events'),api('deliveries')]);
+  $('events-body').innerHTML=events.length?events.map(e=>`<tr><td>${escape(when(e.ts))}</td><td>${escape(e.label)} ${e.is_test?badge('测试','warn'):''}</td><td>${badge(e.source)}</td><td><details><summary>查看详情 · #${e.id}</summary><pre>${escape(JSON.stringify(e.payload,null,2))}</pre></details></td></tr>`).join(''):'<tr><td colspan="4">暂无事件</td></tr>';
+  $('deliveries-body').innerHTML=deliveries.length?deliveries.map(d=>`<tr><td>#${d.event_id}</td><td>${escape(d.recipient)}</td><td>${badge(d.status==='sent'?(d.recipient.startsWith('matrix:')?'Matrix 已发送':'SMTP 已接收'):'等待 / 重试',d.status==='sent'?'':'warn')}</td><td>${d.attempts}</td><td>${escape(d.last_error||when(d.sent_at))}</td></tr>`).join(''):'<tr><td colspan="5">尚无通知任务。配置 Matrix（botconfig/matrix.json）后，新的真实事件会创建投递任务。</td></tr>';
+}
+async function loadPlan(){
+  const [jobs, sc] = await Promise.all([api('jobs'), api('scripts')]); scripts = sc;
+  $('script-view').textContent = scripts[$('script-name').value] || '';
+  const p = status.plan;
+  definition('plan-config', [['执行模式', p.error ? '配置错误（按演练处理）：' + p.error : p.mode==='live' ? '实际执行' : '演练：走完流程但不执行 bat、不关机'],
+    ['配置文件', p.configured ? 'shutdown/shutdown.json' : '未配置（使用默认值，无设备）'], ['断电倒计时', p.countdown_seconds + ' 秒'],
+    ['倒计时中 UPS 低电量', p.low_battery_immediate ? '立即进入安全关机' : '继续倒计时'], ['等待其他设备关机上限', p.device_wait_seconds + ' 秒，超时后本机照常关机'],
+    ['设备数量', `${p.devices.filter(d=>d.enabled).length} 台启用 / 共 ${p.devices.length} 台`]]);
+  $('jobs-body').innerHTML=jobs.length?jobs.map(j=>`<tr><td>${escape(when(j.created))}</td><td>${escape(j.name)} / #${j.event_id}</td><td>${badge(j.mode,j.mode==='live'?'warn':'')}</td><td>${escape(jobStates[j.status]||j.status)}<details><summary>执行详情</summary><pre>${escape(j.result||'等待执行')}</pre></details></td></tr>`).join(''):'<tr><td colspan="4">暂无执行记录</td></tr>';
+}
+function loadSettings(){
+  const c = settings;
+  definition('settings-monitor', [['主机名称', c.host_label], ['NUT 目标', c.ups], ['采样间隔', c.poll_seconds + ' 秒'], ['连续确认次数', c.confirm_samples], ['通信失败确认次数', c.communication_failures], ['原始采样保留', c.retention_days + ' 天']]);
+  const m = c.matrix;
+  definition('settings-matrix', m.error ? [['状态', '配置错误：' + m.error]] : m.enabled ? [['状态', '已启用'], ['服务器', m.homeserver], ['账号', m.user], ['聊天室', m.room], ['推送事件', m.events.join(', ')]] : [['状态', '未配置 / 未启用（botconfig/matrix.json）']]);
+  const s = c.smtp;
+  definition('settings-smtp', [['状态', s.enabled ? '已启用' : '未启用'], ['SMTP 主机', s.host ? `${s.host}:${s.port} (${s.security})` : '—'], ['发件邮箱', s.sender || '—'], ['收件人', s.recipients.map(r=>r.email).join(', ') || '—']]);
+}
+async function loadMigration(){ const [report,audit]=await Promise.all([api('migration'),api('audit')]); $('migration-report').textContent=JSON.stringify(report,null,2); $('audit-body').innerHTML=audit.map(a=>`<tr><td>${escape(when(a.ts))}</td><td>${escape(a.action)}</td><td>${escape(a.detail)}</td></tr>`).join(''); }
+async function activate(page){
+  currentPage=page;
+  const titles={overview:'运行概览',events:'事件与通知',plan:'安全关机',settings:'配置查看',migration:'迁移与审计'};
+  document.querySelectorAll('.page').forEach(e=>e.classList.toggle('hidden',e.id!=='page-'+page));
+  document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('active',e.dataset.page===page));
+  $('page-title').textContent=titles[page];
+  await refresh();
+}
+async function refresh(){
+  renderStatus(await api('status'));
+  if(currentPage==='overview')await loadSamples();
+  if(currentPage==='events')await loadEvents();
+  if(currentPage==='plan')await loadPlan();
+  if(currentPage==='settings'){settings=await api('settings');loadSettings();}
+  if(currentPage==='migration')await loadMigration();
+}
+function fail(){ $('connection').textContent='连接异常'; $('connection').className='badge bad'; }
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>activate(b.dataset.page).catch(fail));
+$('metric').onchange=()=>{ hideTip(); renderChart(); }; $('hours').onchange=()=>loadSamples().catch(fail);
+$('refresh-events').onclick=()=>loadEvents().catch(fail);
+$('script-name').onchange=()=>{ $('script-view').textContent=scripts[$('script-name').value]||''; };
+setInterval(()=>{ $('now').textContent=new Date().toLocaleString('zh-CN',{hour12:false}); renderPlan(); },1000);
+setInterval(()=>{ api('status').then(renderStatus).catch(fail); },3000);
+setInterval(()=>{ if(currentPage==='overview') loadSamples().catch(fail); },30000);
+(async()=>{ settings=await api('settings'); await activate('overview'); })().catch(fail);

@@ -1,0 +1,27 @@
+{
+  "mode": "dry-run",
+  "countdown_seconds": 300,
+  "low_battery_immediate": true,
+  "device_wait_seconds": 600,
+  "check_interval_seconds": 5,
+  "offline_confirm_checks": 3,
+  "command_timeout_seconds": 30,
+  "retry_seconds": 30,
+  "devices": [
+    {
+      "name": "办公室电脑",
+      "ip": "192.168.31.21",
+      "user": "Administrator",
+      "bat": "C:\\ups\\shutdown.bat",
+      "foreground": true
+    },
+    {
+      "name": "NAS 管理机",
+      "ip": "192.168.31.22",
+      "user": "admin",
+      "bat": "C:\\ups\\shutdown.bat",
+      "port": 22,
+      "enabled": true
+    }
+  ]
+}

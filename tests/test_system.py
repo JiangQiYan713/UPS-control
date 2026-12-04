@@ -1,0 +1,676 @@
+import copy
+import http.client
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from core import Controller, DEFAULT
+import plan as planlib
+from migrate import migrate
+from app import WebServer
+import layout
+
+
+def ups(mode='OL', low=False):
+    return {'ups.status': mode + (' LB' if low else ''), 'input.voltage': '224.4' if mode == 'OL' else '0',
+            'output.voltage': '220', 'battery.voltage': '12.1', 'battery.charge': '65', 'ups.load': '33'}
+
+
+class TestSystem(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        # 2.1 起 Controller 的 root 是数据目录；网页文件由程序包提供。
+        self.root = Path(self.temp.name) / 'UPS-Control-data'
+        self.root.mkdir()
+        shutil.copytree(ROOT / 'templates/scripts', self.root / 'scripts')
+        self.app = Controller(self.root, reader=lambda: ups('OB'))
+
+    def tearDown(self):
+        self.app.close()
+        self.temp.cleanup()
+
+    def confirm(self, value, ts):
+        self.app.observe(value, now=ts)
+        self.app.observe(value, now=ts+2)
+
+    def kinds(self):
+        return [r['type'] for r in self.app.store.rows('SELECT type FROM events')]
+
+    def test_transition_debounce_and_no_false_restoration_on_start(self):
+        self.confirm(ups(), 100)
+        self.assertEqual(self.kinds(), [])
+        self.app.observe(ups('OB'), now=103)
+        self.app.observe(ups(), now=104)
+        self.assertEqual(self.kinds(), [])
+        self.confirm(ups('OB'), 106)
+        self.confirm(ups(), 120)
+        self.assertEqual(self.kinds(), ['power_on_battery', 'power_restored'])
+        restored = self.app.store.rows("SELECT payload FROM events WHERE type='power_restored'")[0]
+        self.assertEqual(json.loads(restored['payload'])['duration_seconds'], 14)
+        self.assertEqual(len(self.app.store.rows('SELECT * FROM samples')), 8)
+
+    def test_loss_is_not_outage_timer_and_reconnection_is_distinct(self):
+        self.confirm(ups(), 100)
+        for ts in [104,106,108]:
+            self.app.observe(error='disconnected', now=ts)
+        self.confirm(ups(), 110)
+        self.assertEqual(self.kinds(), ['communication_lost', 'communication_restored'])
+        self.assertIsNone(self.app.machine['since'])
+
+    def test_outage_survives_restart_without_double_event(self):
+        self.confirm(ups('OB'), 100)
+        self.app.close()
+        self.app = Controller(self.root, reader=lambda: ups('OB'))
+        self.confirm(ups('OB'), 200)
+        self.assertEqual(self.kinds().count('power_on_battery'), 1)
+        self.assertEqual(self.app.machine['since'], 102)
+
+    # ---- 断电倒计时 / 安全关机 ----
+    def with_plan(self, **cfg):
+        (self.root / 'shutdown').mkdir(exist_ok=True)
+        base = {'mode': 'dry-run', 'countdown_seconds': 300, 'devices': []}
+        base.update(cfg)
+        (self.root / 'shutdown/shutdown.json').write_text(json.dumps(base, ensure_ascii=False))
+        self.app.close()
+        self.app = Controller(self.root, reader=lambda: ups('OB'))
+
+    def wait_plan(self, cond, timeout=10):
+        limit = time.time() + timeout
+        while time.time() < limit:
+            with self.app.plan_lock:
+                plan = copy.deepcopy(self.app.plan)
+            if cond(plan):
+                return plan
+            time.sleep(0.05)
+        self.fail('plan state not reached: ' + json.dumps(plan, ensure_ascii=False))
+
+    def harmless_scripts(self):
+        for name in ['before_shutdown.sh', 'shutdown.sh']:
+            (self.root / 'scripts' / name).write_text('echo {} >> "{}"\n'.format(name, self.root / 'ran.txt'))
+
+    def test_power_restored_within_countdown_cancels(self):
+        self.with_plan(countdown_seconds=300)
+        self.confirm(ups(), 0)
+        self.confirm(ups('OB'), 100)
+        self.assertEqual(self.app.plan['state'], 'countdown')
+        self.assertEqual(self.app.plan['deadline'], 402)
+        self.confirm(ups('OB'), 390)
+        self.assertEqual(self.app.plan['state'], 'countdown')
+        self.confirm(ups(), 395)
+        self.assertEqual(self.app.plan, {'state': 'idle'})
+        restored = self.app.store.rows("SELECT payload FROM events WHERE type='power_restored'")[0]
+        self.assertEqual(json.loads(restored['payload'])['countdown'], '断电倒计时已取消')
+        self.assertNotIn('safe_shutdown_started', self.kinds())
+
+    def test_countdown_expiry_dry_run_runs_whole_sequence_without_executing(self):
+        self.with_plan(countdown_seconds=60, devices=[{'name': 'pc', 'ip': '127.0.0.1', 'user': 'u', 'bat': 'C:\\u.bat', 'port': 1}])
+        self.harmless_scripts()
+        exits = []
+        self.app.request_exit = lambda: exits.append(1)
+        self.confirm(ups('OB'), 100)
+        self.app.observe(ups('OB'), now=170)
+        plan = self.wait_plan(lambda p: p.get('self', {}).get('status') == 'done')
+        self.assertTrue(plan['dry_run'])
+        self.assertEqual(plan['devices']['pc']['status'], 'dry-run')
+        self.assertFalse((self.root / 'ran.txt').exists())
+        self.assertEqual(exits, [])
+        jobs = self.app.store.rows("SELECT name,status FROM jobs WHERE name IN ('before_shutdown.sh','shutdown.sh') ORDER BY id")
+        self.assertEqual(jobs, [{'name': 'before_shutdown.sh', 'status': 'dry-run'}, {'name': 'shutdown.sh', 'status': 'dry-run'}])
+        self.assertIn('safe_shutdown_finished', self.kinds())
+        self.confirm(ups(), 200)
+        self.assertEqual(self.app.plan, {'state': 'idle'})
+
+    def test_live_shutdown_not_aborted_by_power_restore_and_waits_for_all_devices(self):
+        devices = [{'name': 'a', 'ip': '192.0.2.1', 'user': 'u', 'bat': 'C:\\a.bat'},
+                   {'name': 'b', 'ip': '192.0.2.2', 'user': 'u', 'bat': 'C:\\b.bat'}]
+        self.with_plan(mode='live', countdown_seconds=60, devices=devices)
+        self.harmless_scripts()
+        # 实际执行时 shutdown.sh 必须在数据库断开之后运行：此时 WAL 文件已写回并删除。
+        (self.root / 'scripts/shutdown.sh').write_text(
+            '[ -e data/ups.sqlite3-wal ] && s=db-open || s=db-closed; echo "shutdown.sh $s" >> "{}"\n'.format(self.root / 'ran.txt'))
+        release, exits = threading.Event(), []
+        self.app.request_exit = lambda: exits.append(1)
+        def fake_device(root, cfg, device, deadline, stop, update):
+            update('sent', 'bat 已执行')
+            if device['name'] == 'b':
+                release.wait(10)
+            update('offline', '已确认关机')
+        with patch('core.planlib.shutdown_device', fake_device):
+            self.confirm(ups('OB'), 100)
+            self.app.observe(ups('OB'), now=170)
+            self.wait_plan(lambda p: p.get('devices', {}).get('a', {}).get('status') == 'offline')
+            self.confirm(ups(), 175)   # 来电：不得中止
+            plan = self.wait_plan(lambda p: True)
+            self.assertEqual(plan['state'], 'shutdown')
+            self.assertEqual(plan['devices']['b']['status'], 'sent')
+            self.assertFalse((self.root / 'ran.txt').exists())   # b 未关机前本机不关
+            release.set()
+            self.wait_plan(lambda p: p.get('self', {}).get('status') == 'done')
+        self.assertEqual((self.root / 'ran.txt').read_text().split(), ['before_shutdown.sh', 'shutdown.sh', 'db-closed'])
+        limit = time.time() + 5   # 状态先置为 done，随后才调用 request_exit
+        while not exits and time.time() < limit:
+            time.sleep(0.02)
+        self.assertEqual(exits, [1])
+        self.assertTrue(self.app.closed)
+        self.assertIn('exit=0', self.app.plan['self']['detail'])
+        self.app.close()   # 可重复调用
+        db = sqlite3.connect(str(self.root / 'data/ups.sqlite3'))
+        note = json.loads(db.execute("SELECT payload FROM events WHERE type='power_restored'").fetchone()[0])['countdown']
+        self.assertIn('不因恢复供电而中止', note)
+        self.assertEqual(db.execute("SELECT status FROM jobs WHERE name='shutdown.sh'").fetchone()[0], 'handed_off')
+        self.assertTrue(json.loads(db.execute("SELECT value FROM state WHERE key='plan'").fetchone()[0])['finished'])
+        db.close()
+        # 下次开机：已完成的实际关机不会续跑，回到无任务计划。
+        self.app = Controller(self.root, reader=lambda: ups())
+        self.assertEqual(self.app.plan, {'state': 'idle'})
+
+    def test_low_battery_during_countdown_is_immediate_and_comm_loss_does_not_cancel(self):
+        self.with_plan(countdown_seconds=300)
+        self.confirm(ups('OB'), 100)
+        self.app.observe(ups('OB', True), now=110)
+        self.app.observe(ups('OB', True), now=112)
+        self.assertEqual(self.app.plan['state'], 'shutdown')
+        self.assertIn('低电量', self.app.plan['reason'])
+        self.wait_plan(lambda p: p.get('self', {}).get('status') == 'done')
+        self.app.close()
+        (self.root / 'shutdown/shutdown.json').unlink()
+        self.app = Controller(self.root, reader=lambda: ups('OB'))
+        self.confirm(ups('OB'), 1000)
+        for ts in [1010, 1100, 1310]:
+            self.app.observe(error='disconnected', now=ts)
+        self.assertEqual(self.app.plan['state'], 'shutdown')
+
+    def test_restart_during_shutdown_is_not_resumed_and_redetects_outage(self):
+        self.with_plan(countdown_seconds=60)
+        with patch.object(self.app, 'run_sequence', lambda: None):
+            self.confirm(ups('OB'), 100)
+            self.app.observe(ups('OB'), now=170)
+        self.assertEqual(self.app.plan['state'], 'shutdown')
+        self.app.close()
+        self.app = Controller(self.root, reader=lambda: ups('OB'))
+        self.assertEqual(self.app.plan, {'state': 'idle'})
+        self.assertIn('safe_shutdown_interrupted', self.kinds())
+        self.confirm(ups('OB'), 500)
+        self.assertEqual(self.app.plan['state'], 'countdown')
+        self.assertEqual(self.kinds().count('power_on_battery'), 2)
+
+    def test_plan_config_errors_force_dry_run(self):
+        self.with_plan(mode='live', devices=[{'name': 'x', 'ip': '999.1.1.1', 'user': 'u', 'bat': 'C:\\x.bat'}])
+        self.assertIn('静态 IP', self.app.plan_error)
+        self.assertEqual(self.app.status()['mode'], 'dry-run')
+        for bad, word in [({'mode': 'yes'}, 'mode'), ({'countdown_seconds': 5}, 'countdown_seconds'),
+                          ({'devices': [{'name': 'x', 'ip': '10.0.0.1', 'user': 'u', 'bat': 'C:\\x.exe'}]}, 'bat'),
+                          ({'devices': [{'name': 'x', 'ip': '10.0.0.1', 'user': 'u; rm', 'bat': 'C:\\x.bat'}]}, 'user'),
+                          ({'devices': [{'name': 'x', 'ip': '10.0.0.1', 'user': 'u', 'bat': 'C:\\x.bat'}] * 2}, '重复')]:
+            self.with_plan(**bad)
+            self.assertIn(word, self.app.plan_error)
+        self.with_plan(devices=[{'name': 'ok', 'ip': '192.168.31.21', 'user': 'Administrator', 'bat': 'C:\\ups\\shutdown.bat'}])
+        self.assertIsNone(self.app.plan_error)
+        self.assertEqual(self.app.plan_cfg['devices'][0]['port'], 22)
+
+    def test_device_shutdown_retries_until_offline_or_timeout(self):
+        cfg = dict(planlib.DEFAULTS, check_interval_seconds=0, retry_seconds=0, offline_confirm_checks=2)
+        dev = {'name': 'pc', 'ip': '192.0.2.5', 'port': 22, 'user': 'u', 'bat': 'C:\\s.bat'}
+        log = []
+        online = iter([True, True, True, False, True, False, False])
+        sends = iter([(False, 'SSH 连接失败'), (True, 'bat 已执行（exit=0）')])
+        with patch('plan.probe', lambda d: {'online': next(online)}), patch('plan.send_shutdown', lambda r, c, d: next(sends)):
+            result = planlib.shutdown_device(self.root, cfg, dev, time.time() + 60, threading.Event(), lambda s, d: log.append(s))
+        self.assertEqual(result, 'offline')
+        self.assertEqual(log, ['checking', 'sending', 'failed', 'sending', 'sent', 'confirming', 'sent', 'confirming', 'offline'])
+        with patch('plan.probe', lambda d: {'online': True}), patch('plan.send_shutdown', lambda r, c, d: (True, 'ok')):
+            result = planlib.shutdown_device(self.root, cfg, dev, time.time() + 0.2, threading.Event(), lambda s, d: log.append(s))
+        self.assertEqual(result, 'timeout')
+
+    def test_ssh_result_classification(self):
+        dev = {'name': 'pc', 'ip': '192.0.2.5', 'port': 22, 'user': 'u', 'bat': 'C:\\s.bat'}
+        cases = [((0, ''), True), ((None, ''), True), ((255, 'Connection to 192.0.2.5 closed by remote host.'), True),
+                 ((255, 'Permission denied (publickey).'), False), ((255, 'ssh: connect to host port 22: Connection refused'), False),
+                 ((1, "'C:\\s.bat' is not recognized"), False), ((1, "'C:\\s.bat' 不是内部或外部命令，也不是可运行的程序"), False),
+                 ((1190, '已计划关机'), True), ((1, 'taskkill failed'), True)]
+        for ret, ok in cases:
+            with patch('plan.run_remote', lambda *a, ret=ret: ret):
+                self.assertEqual(planlib.send_shutdown(self.root, planlib.DEFAULTS, dev)[0], ok, ret)
+        self.assertEqual(planlib.ssh_command(self.root, dev, 'x')[-2:], ['u@192.0.2.5', 'x'])
+        self.assertEqual(planlib.bat_command(dev), 'cmd /c "C:\\s.bat"')
+
+    def test_foreground_runs_task_in_desktop_or_falls_back(self):
+        dev = {'name': 'pc', 'ip': '192.0.2.5', 'port': 22, 'user': 'u', 'bat': 'C:\\ups\\s.bat', 'foreground': True}
+        def fake(responses):
+            calls = []
+            def run(root, device, remote, timeout):
+                calls.append(remote.split()[0])
+                return responses[remote.split()[0]]
+            return calls, run
+        explorer = (0, 'explorer.exe   4242 Console   1   80,000 K')
+        nobody = (0, '信息: 没有运行的任务匹配指定标准。')
+        cases = [  # (tasklist, schtasks, cmd) -> 期望的已送达 / 调用顺序 / 说明关键字
+            ({'tasklist': explorer, 'schtasks': (0, 'SUCCESS'), 'cmd': (0, '')}, True, ['tasklist', 'schtasks'], '桌面前台'),
+            ({'tasklist': nobody, 'schtasks': (0, ''), 'cmd': (0, '')}, True, ['tasklist', 'cmd'], '未登录桌面'),
+            ({'tasklist': explorer, 'schtasks': (1, 'ERROR: Access is denied.'), 'cmd': (0, '')}, True, ['tasklist', 'schtasks', 'cmd'], '前台启动失败'),
+            ({'tasklist': (255, 'Permission denied (publickey).')}, False, ['tasklist'], 'SSH 连接失败'),
+        ]
+        for responses, ok, order, word in cases:
+            calls, run = fake(responses)
+            with patch('plan.run_remote', run):
+                sent, detail = planlib.send_shutdown(self.root, planlib.DEFAULTS, dev)
+            self.assertEqual((sent, calls), (ok, order), detail)
+            self.assertIn(word, detail)
+        self.assertEqual(planlib.task_command(dev), 'schtasks /create /tn UPS-Control-Shutdown /tr C:\\ups\\s.bat /sc once '
+                         '/st 00:00 /rl highest /it /f && schtasks /run /tn UPS-Control-Shutdown')
+        calls, run = fake({'cmd': (0, '')})
+        with patch('plan.run_remote', run):   # 未开启 foreground：与以前相同，只执行一次后台 bat
+            planlib.send_shutdown(self.root, planlib.DEFAULTS, dict(dev, foreground=False))
+        self.assertEqual(calls, ['cmd'])
+        with self.assertRaises(ValueError):
+            self.with_plan(devices=[dict(dev, ip='192.168.31.21', foreground='yes')]); planlib.load_config(self.root)
+
+    def test_script_syntax_revision_and_traversal(self):
+        with self.assertRaises(ValueError):
+            self.app.save_script('../config/settings.json', 'echo unsafe')
+        with self.assertRaises(ValueError):
+            self.app.save_script('on_battery.sh', 'if then\n')
+        self.app.save_script('on_battery.sh', 'echo valid\n')
+        self.assertTrue(list((self.root / 'scripts/history').iterdir()))
+
+    def test_dry_run_never_executes_even_destructive_content(self):
+        marker = self.root / 'SHOULD-NOT-EXIST'
+        self.app.save_script('on_battery.sh', 'touch "' + str(marker) + '"\n')
+        self.confirm(ups('OB'), 100)
+        job = self.app.store.rows('SELECT * FROM jobs')[0]
+        self.app.run_job(job)
+        self.assertFalse(marker.exists())
+        self.assertEqual(self.app.store.rows('SELECT status FROM jobs')[0]['status'], 'dry-run')
+
+    def test_live_event_hook_executes(self):
+        marker = self.root / 'worked'
+        self.with_plan(mode='live')
+        self.app.save_script('on_battery.sh', 'printf ok > "' + str(marker) + '"\n')
+        self.confirm(ups('OB'), 100)
+        self.app.run_job(self.app.store.rows('SELECT * FROM jobs')[0])
+        self.assertTrue(marker.exists())
+
+    def configure_mail(self):
+        self.app.save_config({'smtp': {'enabled': True, 'host': 'smtp.example.com', 'sender': 'ups@example.com',
+            'recipients': [{'email': 'a@example.com', 'events': ['power_on_battery','automation_result']},
+                           {'email': 'b@example.com', 'events': ['power_on_battery']}]}})
+
+    def test_per_recipient_delivery_no_duplicate_success_and_persistent_retry(self):
+        self.configure_mail()
+        self.confirm(ups('OB'), 100)
+        rows = self.app.store.rows('''SELECT d.*,e.uid,e.ts,e.type,e.payload FROM deliveries d JOIN events e ON e.id=d.event_id''')
+        class SMTP:
+            def __init__(self, **kw): pass
+            def __enter__(self): return self
+            def __exit__(self,*args): pass
+            def send_message(self,msg,from_addr,to_addrs):
+                if to_addrs == ['b@example.com']: raise TimeoutError('temporary')
+                return {}
+        with patch('core.smtplib.SMTP_SSL', SMTP):
+            for row in rows: self.app.send_delivery(row)
+        delivery = self.app.store.rows('SELECT recipient,status,attempts FROM deliveries ORDER BY id')
+        self.assertEqual([d['status'] for d in delivery], ['sent', 'pending'])
+        self.app.close()
+        self.app = Controller(self.root)
+        self.assertEqual(self.app.store.rows("SELECT COUNT(*) n FROM deliveries WHERE status='pending'")[0]['n'], 1)
+
+    def test_rehearsal_never_sends_result_emails(self):
+        self.configure_mail()
+        event = self.app.record('power_on_battery', test=True, notify=False)
+        self.app.hooks(event,['on_battery.sh'],force_dry=True)
+        self.app.run_job(self.app.store.rows('SELECT * FROM jobs')[0])
+        self.assertEqual(self.app.store.rows('SELECT COUNT(*) n FROM deliveries')[0]['n'], 0)
+        self.assertEqual(self.app.store.rows("SELECT is_test FROM events WHERE type='automation_result'")[0]['is_test'], 1)
+
+    def test_migration_includes_wal_preserves_test_flags_and_is_idempotent(self):
+        source = Path(self.temp.name) / 'source'
+        old = source / 'var/lib/ups-event-watch/events.sqlite3'
+        old.parent.mkdir(parents=True)
+        conn = sqlite3.connect(old)
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('CREATE TABLE outbox(seq INTEGER PRIMARY KEY,event_id TEXT,payload TEXT,status TEXT,attempts INTEGER,last_error TEXT,accepted_at TEXT)')
+        payload = {'event_type':'power_on_battery','sent_at_utc':'2026-10-07T13:10:38Z','is_test':True,'ups':{'status':'OL'}}
+        conn.execute('INSERT INTO outbox VALUES(1,?,?,?,?,?,?)', ('old-1',json.dumps(payload),'accepted',1,None,'2026-10-07T13:10:39Z'))
+        conn.commit()
+        # Keep connection open: rows are still in WAL at migration time.
+        self.app.close()
+        report = migrate(self.root, source)
+        self.assertEqual(report['imported_events'], 1)
+        self.assertEqual(migrate(self.root, source)['imported_events'], 0)
+        self.app = Controller(self.root)
+        self.assertEqual(self.app.store.rows("SELECT is_test FROM events WHERE source='legacy-import'")[0]['is_test'], 1)
+        self.assertEqual(self.app.store.rows('SELECT COUNT(*) n FROM deliveries')[0]['n'], 0)
+        self.assertEqual(conn.execute('SELECT COUNT(*) FROM outbox').fetchone()[0],1)
+        conn.close()
+
+    def test_email_validation_and_secret_redaction(self):
+        with self.assertRaises(ValueError):
+            self.app.save_config({'smtp': {'recipients':[{'email':'x@example.com\nBcc:bad@example.com','events':[]}]}})
+        self.app.save_config({'smtp': {'password':'PRIVATE'}})
+        self.assertNotIn('PRIVATE', json.dumps(self.app.config(public=True)))
+        self.assertNotIn('password_hash', json.dumps(self.app.config(public=True)))
+
+    def test_target_change_does_not_invent_restore_for_other_ups(self):
+        self.confirm(ups('OB'), 100)
+        self.app.save_config({'ups':'different@127.0.0.1'})
+        self.confirm(ups('OL'), 110)
+        self.assertEqual(self.kinds().count('power_restored'),0)
+
+    def test_script_timeout_kills_process_group(self):
+        self.with_plan(mode='live')
+        self.app.save_config({'automation':{'script_timeout_seconds':1}})
+        self.app.save_script('on_battery.sh','sleep 30 &\nwait\n')
+        self.confirm(ups('OB'), 100)
+        before=time.monotonic()
+        self.app.run_job(self.app.store.rows('SELECT * FROM jobs')[0])
+        self.assertLess(time.monotonic()-before,5)
+        self.assertEqual(self.app.store.rows('SELECT status FROM jobs')[0]['status'],'failed')
+
+    def test_invalid_sample_is_retained_and_does_not_trigger_shutdown(self):
+        self.with_plan(countdown_seconds=10)
+        self.confirm(ups('OL'),100)
+        for ts in range(105, 140, 2):
+            self.app.observe({'ups.status':'OL OB'},now=ts)
+        self.assertEqual(self.app.store.rows('SELECT valid FROM samples ORDER BY id DESC LIMIT 1')[0]['valid'],0)
+        self.assertEqual(self.app.plan, {'state': 'idle'})
+        self.assertNotIn('safe_shutdown_started',self.kinds())
+
+    def test_event_tasks_and_machine_transition_rollback_together(self):
+        self.confirm(ups('OL'),100)
+        self.app.observe(ups('OB'),now=104)
+        with patch.object(self.app,'hooks',side_effect=RuntimeError('simulated disk failure')):
+            with self.assertRaises(RuntimeError):
+                self.app.observe(ups('OB'),now=106)
+        self.assertEqual(self.app.machine['mode'],'OL')
+        self.assertNotIn('power_on_battery',self.kinds())
+        self.app.observe(ups('OB'),now=108)
+        self.assertEqual(self.kinds().count('power_on_battery'),1)
+
+    def test_http_is_read_only_without_login(self):
+        self.app.save_config({'smtp': {'password': 'PRIVATE'}})
+        server = WebServer(('127.0.0.1',0), self.app)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        client = http.client.HTTPConnection('127.0.0.1',server.server_port)
+        try:
+            self.confirm(ups('OL'),time.time()-2)
+            for url in ['/api/status','/api/settings','/api/events','/api/jobs','/api/deliveries','/api/samples?hours=24','/api/scripts','/api/migration','/api/audit']:
+                client.request('GET',url)
+                r=client.getresponse();self.assertEqual(r.status,200,url);body=r.read().decode()
+                json.loads(body);self.assertNotIn('PRIVATE',body)
+            client.request('GET','/api/status')
+            status=json.loads(client.getresponse().read())
+            self.assertEqual(status['plan']['current'], {'state': 'idle'})
+            for method, url in [('POST','/api/settings'),('POST','/api/scripts'),('POST','/api/login'),('PUT','/api/settings')]:
+                client.request(method,url,json.dumps({'automation':{'mode':'live'}}),{'Content-Type':'application/json'})
+                r=client.getresponse();self.assertEqual(r.status,405);r.read()
+            self.assertEqual(self.app.status()['mode'],'dry-run')
+            client.request('GET','/api/export.csv?hours=24')
+            r=client.getresponse();self.assertEqual(r.status,200)
+            self.assertIn('224.4',r.read().decode())
+            client.request('GET','/')
+            r=client.getresponse();self.assertEqual(r.status,200)
+            self.assertIn('frame-ancestors',r.getheader('Content-Security-Policy'))
+            html=r.read().decode()
+            self.assertIn('plan-banner',html);self.assertNotIn('password',html)
+        finally:
+            client.close();server.shutdown();server.server_close();thread.join()
+
+    def test_web_asset_contract_and_python38_syntax(self):
+        import ast
+        import re
+        from html.parser import HTMLParser
+        class IDs(HTMLParser):
+            def __init__(self): super().__init__();self.ids=[]
+            def handle_starttag(self,tag,attrs):
+                for k,v in attrs:
+                    if k=='id':self.ids.append(v)
+        parser=IDs();parser.feed((ROOT/'web/index.html').read_text())
+        self.assertEqual(len(parser.ids),len(set(parser.ids)))
+        references=set(re.findall(r"\$\('([^']+)'\)",(ROOT/'web/app.js').read_text()))
+        self.assertFalse(references-set(parser.ids), references-set(parser.ids))
+        for p in ROOT.glob('*.py'):
+            ast.parse(p.read_text(),feature_version=(3,8))
+
+
+    # ---- Matrix 通知 ----
+    def fake_matrix(self, password='pw'):
+        from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+        from urllib.parse import unquote
+        state = {'tokens': set(), 'logins': [], 'messages': {}, 'joins': 0}
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def reply(self, code, body):
+                data = json.dumps(body).encode()
+                self.send_response(code); self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(data))); self.end_headers(); self.wfile.write(data)
+            def body(self):
+                n = int(self.headers.get('Content-Length') or 0)
+                return json.loads(self.rfile.read(n) or b'{}')
+            def authed(self):
+                ok = self.headers.get('Authorization', '')[7:] in state['tokens']
+                if not ok: self.reply(401, {'errcode': 'M_UNKNOWN_TOKEN', 'error': 'bad token'})
+                return ok
+            def do_POST(self):
+                b = self.body()
+                if self.path == '/_matrix/client/v3/login':
+                    state['logins'].append(b)
+                    if b['password'] != password:
+                        return self.reply(403, {'errcode': 'M_FORBIDDEN', 'error': 'Invalid password'})
+                    token = 'tok%d' % len(state['logins']); state['tokens'].add(token)
+                    return self.reply(200, {'access_token': token, 'device_id': b.get('device_id', 'DEV1'), 'user_id': '@bot:test'})
+                if self.path.startswith('/_matrix/client/v3/join/') and self.authed():
+                    state['joins'] += 1
+                    return self.reply(200, {'room_id': '!room:test'})
+            def do_PUT(self):
+                parts = self.path.split('/')
+                if self.authed():
+                    state['messages'].setdefault(unquote(parts[-1]), (unquote(parts[5]), self.body()))
+                    return self.reply(200, {'event_id': '$e' + parts[-1]})
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return state, 'http://127.0.0.1:%d' % server.server_address[1]
+
+    def with_matrix(self, url, **extra):
+        (self.root / 'botconfig').mkdir(exist_ok=True)
+        cfg = {'homeserver': url, 'user': '@bot:test', 'password': 'pw', 'room': '#ups:test'}
+        cfg.update(extra)
+        (self.root / 'botconfig/matrix.json').write_text(json.dumps(cfg))
+        self.app.close()
+        self.app = Controller(self.root, reader=lambda: ups('OB'))
+
+    def deliver_all(self):
+        for _ in range(10):
+            rows = self.app.store.rows('''SELECT d.*,e.uid,e.ts,e.type,e.payload FROM deliveries d
+                JOIN events e ON e.id=d.event_id WHERE d.status='pending' AND d.next_attempt<=? ORDER BY d.id''', (time.time(),))
+            if not rows: return
+            for row in rows: self.app.send_delivery(row)
+
+    def test_matrix_delivery_relogin_and_idempotent_txn(self):
+        state, url = self.fake_matrix()
+        self.with_matrix(url)
+        self.confirm(ups(), 100)
+        self.confirm(ups('OB'), 110)
+        self.deliver_all()
+        rows = self.app.store.rows('SELECT recipient,status FROM deliveries')
+        self.assertEqual(rows, [{'recipient': 'matrix:#ups:test', 'status': 'sent'}])
+        (room, body), = state['messages'].values()
+        self.assertEqual(room, '!room:test')
+        self.assertIn('市电断开', body['body']); self.assertIn('电量 65%', body['body']); self.assertEqual(body['msgtype'], 'm.text')
+        self.assertEqual(len(state['logins']), 1); self.assertEqual(state['joins'], 1)
+        # 令牌失效后自动重新登录并复用设备 ID；同一投递重发不会产生重复消息。
+        state['tokens'].clear()
+        self.confirm(ups(), 130)
+        self.deliver_all()
+        self.assertEqual(len(state['messages']), 2)
+        self.assertEqual(len(state['logins']), 2)
+        self.assertEqual(state['logins'][1].get('device_id'), 'DEV1')
+        self.assertIn('停电时长', list(state['messages'].values())[1][1]['body'])
+        session = json.loads((self.root / 'runtime/matrix-session.json').read_text())
+        self.assertNotIn('pw', json.dumps(session))
+        # 服务重启后使用缓存令牌，不再登录/加入。
+        self.with_matrix(url)
+        self.app.record('low_battery', {'ups': ups('OB', True)})
+        self.deliver_all()
+        self.assertEqual((len(state['logins']), state['joins'], len(state['messages'])), (2, 2, 3))
+
+    def test_matrix_failures_retry_without_leaking_password_and_filter_events(self):
+        state, url = self.fake_matrix(password='other')
+        self.with_matrix(url, events=['power_on_battery'])
+        self.app.record('service_started', {}, notify=False)
+        self.app.record('power_restored', {'ups': ups()})
+        self.app.record('power_on_battery', {'ups': ups('OB')}, test=True)
+        self.assertEqual(self.app.store.rows('SELECT * FROM deliveries'), [])
+        self.app.record('power_on_battery', {'ups': ups('OB')})
+        self.deliver_all()
+        row = self.app.store.rows('SELECT * FROM deliveries')[0]
+        self.assertEqual((row['status'], row['attempts']), ('pending', 1))
+        self.assertIn('M_FORBIDDEN', row['last_error']); self.assertNotIn('pw', row['last_error'])
+        self.assertGreater(row['next_attempt'], time.time())
+
+    def test_matrix_bad_config_does_not_block_monitoring(self):
+        (self.root / 'botconfig').mkdir()
+        for bad in ['{not json', json.dumps({'homeserver': 'ftp://x', 'user': 'u', 'password': 'p', 'room': '!r:x'}),
+                    json.dumps({'homeserver': 'https://x', 'user': 'u', 'password': 'p', 'room': '!r:x', 'events': ['nope']})]:
+            (self.root / 'botconfig/matrix.json').write_text(bad)
+            self.app.close()
+            self.app = Controller(self.root, reader=lambda: ups('OB'))
+            self.assertTrue(self.app.status()['matrix']['error'])
+            self.assertFalse(self.app.status()['matrix']['enabled'])
+        self.confirm(ups(), 100); self.confirm(ups('OB'), 110)
+        self.assertIn('power_on_battery', self.kinds())
+        self.assertEqual(self.app.store.rows('SELECT * FROM deliveries'), [])
+        (self.root / 'botconfig/matrix.json').write_text(json.dumps({'enabled': False}))
+        self.app.close(); self.app = Controller(self.root, reader=lambda: ups('OB'))
+        self.assertEqual(self.app.status()['matrix'], {'enabled': False, 'room': None, 'error': None})
+
+    # ---- 2.1 程序包与数据目录分离 ----
+    def fake_package(self, name='UPS-Control'):
+        pkg = Path(self.temp.name) / 'parent' / name
+        shutil.copytree(ROOT / 'templates', pkg / 'templates')
+        (pkg / 'app.py').write_text('')
+        return pkg
+
+    def test_data_dir_is_sibling_and_never_inside_package(self):
+        pkg = self.fake_package()
+        with patch.dict('os.environ', {}, clear=True):
+            self.assertEqual(layout.resolve(package=pkg), pkg.parent / 'UPS-Control-data')
+        with patch.dict('os.environ', {'UPS_DATA_DIR': str(pkg / 'data')}):
+            with self.assertRaises(ValueError):
+                layout.resolve(package=pkg)
+        for bad in [str(pkg), str(pkg.parent), 'relative/dir']:
+            with self.assertRaises(ValueError):
+                layout.resolve(bad, package=pkg)
+        self.assertEqual(layout.resolve(str(Path(self.temp.name) / 'x'), package=pkg), Path(self.temp.name).resolve() / 'x')
+
+    def test_prepare_installs_templates_without_overwriting_user_files(self):
+        pkg = self.fake_package()
+        data = pkg.parent / 'UPS-Control-data'
+        self.assertEqual(layout.prepare(data, pkg), [])
+        for rel in ['scripts/shutdown.sh', 'shutdown/shutdown.example.json', 'shutdown/README.md',
+                    'botconfig/matrix.example.json', 'README.txt', 'config', 'data', 'runtime/jobs']:
+            self.assertTrue((data / rel).exists(), rel)
+        self.assertEqual(oct(data.stat().st_mode & 0o777), '0o700')
+        (data / 'scripts/shutdown.sh').write_text('# 我的关机脚本')
+        (data / 'shutdown/shutdown.json').write_text('{"mine": 1}')
+        (data / 'shutdown/README.md').write_text('旧说明')
+        (pkg / 'templates/scripts/shutdown.sh').write_text('# 新版默认')
+        layout.prepare(data, pkg)
+        self.assertEqual((data / 'scripts/shutdown.sh').read_text(), '# 我的关机脚本')
+        self.assertEqual((data / 'shutdown/shutdown.json').read_text(), '{"mine": 1}')
+        self.assertNotEqual((data / 'shutdown/README.md').read_text(), '旧说明')
+        # 模拟升级：整包删除重建（解压覆盖），数据目录原样保留
+        shutil.rmtree(pkg)
+        pkg = self.fake_package()
+        layout.prepare(data, pkg)
+        self.assertEqual((data / 'shutdown/shutdown.json').read_text(), '{"mine": 1}')
+
+    def legacy_tree(self, folder):
+        for rel, text in [('config/settings.json', json.dumps(DEFAULT)), ('botconfig/matrix.json', '{"m": 1}'),
+                          ('shutdown/shutdown.json', '{"s": 1}'), ('shutdown/id_ed25519', 'KEY'),
+                          ('scripts/shutdown.sh', '# 用户改过'), ('logs/app.log', 'log'),
+                          ('runtime/matrix-session.json', '{}'), ('runtime/app.pid', '1')]:
+            (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+            (folder / rel).write_text(text)
+        (folder / 'data').mkdir()
+        db = sqlite3.connect(str(folder / 'data/ups.sqlite3'))
+        db.execute('CREATE TABLE t(x)'); db.execute('INSERT INTO t VALUES(42)'); db.commit(); db.close()
+
+    def test_in_package_legacy_data_moves_to_data_dir(self):
+        pkg = self.fake_package()
+        self.legacy_tree(pkg)
+        data = pkg.parent / 'UPS-Control-data'
+        notes = layout.prepare(data, pkg)
+        self.assertIn('已把程序包内的旧版配置和数据移到数据目录', notes[0])
+        self.assertEqual((data / 'botconfig/matrix.json').read_text(), '{"m": 1}')
+        self.assertEqual((data / 'scripts/shutdown.sh').read_text(), '# 用户改过')
+        self.assertEqual((data / 'shutdown/id_ed25519').read_text(), 'KEY')
+        self.assertTrue((data / 'runtime/matrix-session.json').exists())
+        self.assertFalse((data / 'runtime/app.pid').exists())
+        self.assertEqual(sqlite3.connect(str(data / 'data/ups.sqlite3')).execute('SELECT x FROM t').fetchone()[0], 42)
+        for rel in ['config', 'data', 'botconfig', 'shutdown', 'scripts', 'logs', 'runtime']:
+            self.assertFalse((pkg / rel).exists(), rel)
+        self.assertTrue((data / 'logs/layout-migration.log').exists())
+
+    def test_import_old_copies_and_refuses_to_overwrite_or_running(self):
+        pkg = self.fake_package()
+        old = pkg.parent / 'UPS-Control-Portable-v2.0.0'
+        old.mkdir()
+        (old / 'app.py').write_text('')
+        self.legacy_tree(old)
+        data = pkg.parent / 'UPS-Control-data'
+        self.assertTrue(any('import-old.sh' in n for n in layout.prepare(data, pkg)))
+        import fcntl
+        lock = open(old / 'runtime/service.lock', 'a')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with self.assertRaisesRegex(ValueError, '仍在运行'):
+            layout.adopt(old, data)
+        lock.close()
+        self.assertIn('shutdown', layout.adopt(old, data))
+        self.assertEqual((data / 'shutdown/shutdown.json').read_text(), '{"s": 1}')
+        self.assertTrue((old / 'shutdown/shutdown.json').exists())   # 原目录不动
+        with self.assertRaisesRegex(ValueError, '已有配置或数据'):
+            layout.adopt(old, data)
+        self.assertEqual(layout.prepare(data, pkg), [])
+        app = Controller(data, reader=lambda: ups(), package=pkg)
+        try:
+            s = app.status()
+            self.assertEqual((s['data_dir'], s['package_dir']), (str(data.resolve()), str(pkg.resolve())))
+        finally:
+            app.close()
+
+    # ---- 2.2 前台运行（MCSManager）----
+    def test_console_status_and_stop_command(self):
+        import app as appmod, io
+        self.with_plan(countdown_seconds=300)
+        self.confirm(ups('OB'), time.time())
+        line = appmod.status_line(self.app)
+        self.assertIn('断电倒计时中', line)
+        self.assertIn('输入 0V', line)
+        self.assertIn('关机模式：演练', line)
+        stops, out = [], io.StringIO()
+        with patch('sys.stdin', io.StringIO('\n  status \nfoo\nstop\nstatus\n')), patch('sys.stdout', out):
+            appmod.console_commands(self.app, lambda *a: stops.append(1))
+        self.assertEqual(stops, [1])
+        text = out.getvalue()
+        self.assertEqual(text.count('UPS 工作状态'), 1)      # stop 之后的输入不再处理
+        self.assertIn('可用命令', text)
+        stops = []
+        with patch('sys.stdin', io.StringIO('')):            # 没有控制台输入：不停止服务
+            appmod.console_commands(self.app, lambda *a: stops.append(1))
+        self.assertEqual(stops, [])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

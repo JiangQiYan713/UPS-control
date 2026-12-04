@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f7f4">
+<title>UPS Control · 机房供电监测</title>
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="deco" aria-hidden="true"><i></i><i></i><i></i></div>
+<div id="shell" class="shell">
+<aside>
+<div class="aside-inner">
+<a class="brand" href="#overview"><span class="brand-mark">ϟ</span><span>UPS Control<small>机房供电管理台</small></span></a>
+<div class="nav-caption">工作空间</div>
+<nav>
+<button data-page="overview" class="active">◉ <span>运行概览</span></button>
+<button data-page="events">≋ <span>事件与通知</span></button>
+<button data-page="plan">⏻ <span>安全关机</span></button>
+<button data-page="settings">⚙ <span>配置查看</span></button>
+<button data-page="migration">⇄ <span>迁移与审计</span></button>
+</nav>
+<div class="aside-footer"><span class="dot"></span>只读网页 · 配置在服务器上修改<br><small id="version">PORTABLE / v2.4.2</small></div>
+</div>
+</aside>
+<main>
+<header>
+<div><div class="eyebrow">OPERATIONS / POWER MANAGEMENT</div><h1 id="page-title">运行概览</h1></div>
+<div class="header-meta">
+<div class="theme-switch" role="radiogroup" aria-label="网页主题">
+<button type="button" role="radio" data-theme="light" title="默认 · 白"><i class="sw sw-light"></i><span>默认白</span></button>
+<button type="button" role="radio" data-theme="dark" title="默认 · 黑"><i class="sw sw-dark"></i><span>默认黑</span></button>
+<button type="button" role="radio" data-theme="cute-day" title="甜酷 · 日间"><i class="sw sw-cute-day"></i><span>甜酷日间</span></button>
+<button type="button" role="radio" data-theme="cute-night" title="甜酷 · 夜间"><i class="sw sw-cute-night"></i><span>甜酷夜间</span></button>
+</div>
+<span id="now"></span><span id="connection" class="badge">正在连接</span></div>
+</header>
+
+<section id="page-overview" class="page">
+<div id="plan-banner" class="plan-banner idle">
+<div class="plan-main">
+<span class="eyebrow">UPS 工作状态</span>
+<div id="plan-state" class="plan-state">正在读取…</div>
+<div id="plan-detail" class="plan-detail"></div>
+</div>
+<div class="plan-side">
+<div id="plan-timer" class="plan-timer"></div>
+<span id="plan-mode" class="badge"></span>
+</div>
+</div>
+<div id="plan-progress" class="panel hidden">
+<div class="panel-heading"><div><h2>安全关机进度</h2><p id="plan-progress-note">恢复供电不会中止此流程。</p></div></div>
+<div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>状态</th><th>说明</th><th>更新时间</th></tr></thead><tbody id="progress-body"></tbody></table></div>
+<dl id="self-step"></dl>
+</div>
+<div class="hero">
+<div><span class="eyebrow">POWER STATUS</span><h2 id="power-title">等待第一份采样</h2><p id="power-description">网页服务启动后，后台采集器会持续记录。</p></div>
+<div class="hero-symbol">ϟ</div>
+</div>
+<div class="metrics">
+<article><span>输入电压</span><strong id="input-voltage">—</strong><small>V / 市电侧</small></article>
+<article><span>输出电压</span><strong id="output-voltage">—</strong><small>V / 负载侧</small></article>
+<article><span>负载</span><strong id="load">—</strong><small>% / UPS 报告值</small></article>
+<article><span>电池估算电量</span><strong id="charge">—</strong><small>% / 非精密电量计</small></article>
+</div>
+<div class="panel">
+<div class="panel-heading"><div><h2>关机设备列表</h2><p>每 30 秒检测一次（ping 或 SSH 端口有响应即为在线）。列表在 shutdown/shutdown.json 中配置。</p></div></div>
+<div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>当前</th><th>ping / SSH 端口</th><th>关机 bat</th></tr></thead><tbody id="devices-body"></tbody></table></div>
+</div>
+<div class="panel">
+<div class="panel-heading">
+<div><h2>供电趋势</h2><p>持续记录；图表按时间抽样显示，CSV 保留原始采样。</p></div>
+<div class="toolbar">
+<select id="metric"><option value="input.voltage">输入电压 / V</option><option value="output.voltage">输出电压 / V</option><option value="battery.voltage">电池电压 / V</option><option value="battery.charge">电池估算电量 / %</option><option value="ups.load">负载 / %</option></select>
+<select id="hours"><option value="1">近 1 小时</option><option value="24" selected>近 24 小时</option><option value="168">近 7 天</option><option value="720">近 30 天</option></select>
+<a id="export" href="/api/export.csv?hours=24" class="button">导出 CSV ↗</a>
+</div>
+</div>
+<div id="chart-wrap" class="chart-wrap">
+<svg id="chart" viewBox="0 0 1000 260" role="img" aria-label="UPS 历史采样趋势；鼠标悬停或手指滑动查看各时间点数值" tabindex="0"></svg>
+<div id="chart-tip" class="chart-tip hidden" role="status" aria-live="polite"></div>
+</div>
+<div id="chart-info" class="muted chart-info"></div>
+</div>
+<div class="two-col">
+<div class="panel"><h2>监测状态</h2><dl id="health"></dl></div>
+<div class="panel"><h2>通知状态</h2><dl id="mail-health"></dl><p class="muted">网络不可用时通知保留在本地，恢复后自动重试。</p></div>
+</div>
+</section>
+
+<section id="page-events" class="page hidden">
+<div class="panel">
+<div class="panel-heading"><div><h2>供电事件</h2><p>展示最近 300 条，测试事件与旧版导入记录单独标记。</p></div><button id="refresh-events">刷新记录</button></div>
+<div class="table-wrap"><table><thead><tr><th>检测时间</th><th>事件</th><th>来源</th><th>详情</th></tr></thead><tbody id="events-body"></tbody></table></div>
+</div>
+<div class="panel">
+<div class="panel-heading"><div><h2>通知投递</h2><p>Matrix 聊天室与邮件；失败会保留错误原因并自动重试。</p></div></div>
+<div class="table-wrap"><table><thead><tr><th>事件编号</th><th>接收方</th><th>状态</th><th>尝试</th><th>最近错误 / 发送时间</th></tr></thead><tbody id="deliveries-body"></tbody></table></div>
+</div>
+</section>
+
+<section id="page-plan" class="page hidden">
+<div class="notice"><strong>修改方式</strong><p>网页只读。编辑数据目录 <code class="data-dir">UPS-Control-data</code> 中的 <code>shutdown/shutdown.json</code>（设备与时长）和 <code>scripts/*.sh</code>（本机脚本），然后在程序目录执行 <code>sudo bash stop.sh &amp;&amp; sudo bash start.sh</code> 生效。连接检查：<code>sudo python3 app.py devices-check</code>。</p></div>
+<div class="panel"><h2>安全关机策略</h2><dl id="plan-config"></dl></div>
+<div class="panel">
+<div class="panel-heading"><div><h2>本机脚本（只读）</h2><p>断电/恢复/低电量时执行事件脚本；安全关机最后执行 before_shutdown.sh 和 shutdown.sh。</p></div>
+<select id="script-name"><option>before_shutdown.sh</option><option>shutdown.sh</option><option>on_battery.sh</option><option>on_restore.sh</option><option>on_low_battery.sh</option></select></div>
+<pre id="script-view" class="code-editor"></pre>
+</div>
+<div class="panel">
+<h2>脚本执行记录</h2>
+<div class="table-wrap"><table><thead><tr><th>时间</th><th>脚本 / 事件</th><th>模式</th><th>结果</th></tr></thead><tbody id="jobs-body"></tbody></table></div>
+</div>
+</section>
+
+<section id="page-settings" class="page hidden">
+<div class="notice"><strong>修改方式</strong><p>所有配置都在数据目录 <code class="data-dir">UPS-Control-data</code>（与程序目录分开，升级覆盖程序时不受影响）。监测参数与邮件：<code>config/settings.json</code>；Matrix：<code>botconfig/matrix.json</code>；安全关机：<code>shutdown/shutdown.json</code>。修改后重启服务生效。</p></div>
+<div class="panel"><h2>持续监测</h2><dl id="settings-monitor"></dl></div>
+<div class="panel"><h2>Matrix 通知</h2><dl id="settings-matrix"></dl></div>
+<div class="panel"><h2>邮件通知</h2><dl id="settings-smtp"></dl></div>
+</section>
+
+<section id="page-migration" class="page hidden">
+<div class="panel"><h2>旧版迁移报告</h2><p>原始数据库通过在线备份接口归档；旧事件保留测试标志和发送状态，不重新发送历史通知。</p><pre id="migration-report"></pre></div>
+<div class="panel"><h2>管理审计</h2><div class="table-wrap"><table><thead><tr><th>时间</th><th>操作</th><th>详情</th></tr></thead><tbody id="audit-body"></tbody></table></div></div>
+</section>
+<footer>UPS Control / 数据目录 <span id="data-path"></span> · 程序目录 <span id="package-path"></span></footer>
+</main>
+</div>
+</body>
+</html>

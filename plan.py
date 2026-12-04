@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""安全关机计划：设备列表（shutdown/shutdown.json）、在线检测、通过 SSH 执行 Windows 关机 bat。只用标准库。
+
+流程（由 core.Controller 驱动）：
+  市电断开 -> 断电倒计时（默认 300 秒）-> 倒计时内恢复供电则取消
+  倒计时结束 / UPS 低电量 -> 安全关机（不再因恢复供电而中止）
+    -> 并行登录每台设备执行指定 bat -> 反复检测直到确认离线（或等待超时）
+    -> 服务器执行 before_shutdown.sh、shutdown.sh -> 关闭自身服务
+"""
+import ipaddress
+import json
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import time
+
+CONFIG_RELATIVE = 'shutdown/shutdown.json'
+KEY_RELATIVE = 'shutdown/id_ed25519'
+KNOWN_HOSTS_RELATIVE = 'shutdown/known_hosts'
+DEFAULTS = {'mode': 'dry-run', 'countdown_seconds': 300, 'low_battery_immediate': True,
+            'device_wait_seconds': 600, 'check_interval_seconds': 5, 'offline_confirm_checks': 3,
+            'command_timeout_seconds': 30, 'retry_seconds': 30}
+RANGES = {'countdown_seconds': (10, 86400), 'device_wait_seconds': (30, 7200), 'check_interval_seconds': (1, 60),
+          'offline_confirm_checks': (1, 20), 'command_timeout_seconds': (5, 300), 'retry_seconds': (5, 600)}
+# bat 路径错误时 cmd 的提示（英文/中文 Windows）：没有执行任何东西，需要改配置后重试。
+BAT_MISSING = ('is not recognized', 'cannot find the path', '不是内部或外部命令', '找不到指定的路径', '系统找不到指定的文件')
+# ssh 退出码 255 时，出现这些字样说明指令没有送达（需要重试），否则视为连接在执行中被关机断开。
+SSH_FAILURES = ('Permission denied', 'Connection refused', 'timed out', 'No route to host', 'Could not resolve',
+                'Host key verification failed', 'IDENTIFICATION HAS CHANGED', 'Network is unreachable',
+                'Load key', 'No such file', 'Connection closed by', 'kex_exchange_identification')
+
+
+def defaults():
+    cfg = dict(DEFAULTS)
+    cfg.update(devices=[], configured=False)
+    return cfg
+
+
+def load_config(root):
+    """返回配置；文件不存在时返回默认值（演练、无设备）；格式错误抛出 ValueError。"""
+    path = Path(root) / CONFIG_RELATIVE
+    if not path.exists():
+        return defaults()
+    if path.is_symlink():
+        raise ValueError('shutdown/shutdown.json 不能是符号链接')
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except (ValueError, UnicodeError) as e:
+        raise ValueError('shutdown/shutdown.json 不是合法 JSON：' + str(e))
+    if not isinstance(raw, dict):
+        raise ValueError('shutdown/shutdown.json 顶层必须是对象')
+    cfg = defaults()
+    cfg['configured'] = True
+    for key in DEFAULTS:
+        if key in raw:
+            cfg[key] = raw[key]
+    if cfg['mode'] not in ('dry-run', 'live'):
+        raise ValueError('mode 只能是 dry-run（演练）或 live（实际执行）')
+    if type(cfg['low_battery_immediate']) is not bool:
+        raise ValueError('low_battery_immediate 必须是 true 或 false')
+    for key, (lo, hi) in RANGES.items():
+        if type(cfg[key]) is not int or not lo <= cfg[key] <= hi:
+            raise ValueError('{} 应为 {}–{} 的整数'.format(key, lo, hi))
+    devices = raw.get('devices', [])
+    if not isinstance(devices, list) or len(devices) > 50:
+        raise ValueError('devices 必须是列表，最多 50 台')
+    names, ips = set(), set()
+    for i, d in enumerate(devices, 1):
+        where = '第 {} 台设备'.format(i)
+        if not isinstance(d, dict):
+            raise ValueError(where + '格式不正确')
+        dev = {'name': d.get('name', ''), 'ip': d.get('ip', ''), 'user': d.get('user', ''),
+               'bat': d.get('bat', ''), 'port': d.get('port', 22), 'enabled': d.get('enabled', True),
+               'foreground': d.get('foreground', False)}
+        if not isinstance(dev['name'], str) or not 1 <= len(dev['name']) <= 60 or any(ord(c) < 32 for c in dev['name']):
+            raise ValueError(where + '的 name 应为 1–60 个字符')
+        where = '设备「{}」'.format(dev['name'])
+        if dev['name'] in names:
+            raise ValueError(where + '名称重复')
+        try:
+            dev['ip'] = str(ipaddress.ip_address(dev['ip']))
+        except ValueError:
+            raise ValueError(where + '的 ip 应为静态 IP 地址，例如 192.168.31.21')
+        if dev['ip'] in ips:
+            raise ValueError(where + '的 ip 与其他设备重复')
+        if not isinstance(dev['user'], str) or not re.fullmatch(r'[A-Za-z0-9._\-]{1,64}', dev['user']):
+            raise ValueError(where + '的 user 应为 Windows 登录用户名（字母、数字、._-）')
+        if (not isinstance(dev['bat'], str) or not 1 <= len(dev['bat']) <= 260 or '"' in dev['bat']
+                or any(ord(c) < 32 for c in dev['bat']) or not dev['bat'].lower().endswith(('.bat', '.cmd'))):
+            raise ValueError(where + '的 bat 应为 .bat 完整路径，例如 C:\\ups\\shutdown.bat（不能含引号）')
+        if type(dev['port']) is not int or not 1 <= dev['port'] <= 65535:
+            raise ValueError(where + '的 port 不正确')
+        if type(dev['enabled']) is not bool:
+            raise ValueError(where + '的 enabled 必须是 true 或 false')
+        if type(dev['foreground']) is not bool:
+            raise ValueError(where + '的 foreground 必须是 true 或 false')
+        names.add(dev['name'])
+        ips.add(dev['ip'])
+        cfg['devices'].append(dev)
+    return cfg
+
+
+def ping(ip, timeout=1):
+    exe = shutil.which('ping')
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, '-n', '-c', '1', '-W', str(timeout), ip], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=timeout + 3).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def port_open(ip, port, timeout=1.5):
+    try:
+        with socket.create_connection((ip, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def probe(device):
+    """ping 或 SSH 端口任一有响应即视为在线。"""
+    p = ping(device['ip'])
+    t = port_open(device['ip'], device['port'])
+    return {'online': bool(p) or t, 'ping': p, 'ssh_port': t, 'ts': time.time()}
+
+
+def decode(data):
+    for enc in ('utf-8', 'gbk'):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            pass
+    return data.decode('utf-8', 'replace')
+
+
+def ssh_command(root, device, remote):
+    root = Path(root)
+    return ['ssh', '-i', str(root / KEY_RELATIVE), '-p', str(device['port']),
+            '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=accept-new',
+            '-o', 'UserKnownHostsFile=' + str(root / KNOWN_HOSTS_RELATIVE), '-o', 'ServerAliveInterval=5',
+            '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes',
+            '{}@{}'.format(device['user'], device['ip']), remote]
+
+
+def run_remote(root, device, remote, timeout):
+    """返回 (returncode 或 None=超时, 输出文本)。"""
+    if not shutil.which('ssh'):
+        return 255, '本机没有 ssh 命令（请安装 openssh-client）'
+    try:
+        p = subprocess.run(ssh_command(root, device, remote), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, ''
+    text = (decode(p.stdout) + '\n' + decode(p.stderr)).strip()
+    return p.returncode, text[-500:]
+
+
+def bat_command(device):
+    # cmd /c 在 Windows 默认 shell 为 cmd 或 PowerShell 时都能执行 bat。
+    return 'cmd /c "{}"'.format(device['bat'])
+
+
+TASK_NAME = 'UPS-Control-Shutdown'
+
+
+def desktop_command(device):
+    """查询 user 是否已登录桌面（有自己的 explorer.exe）。"""
+    return 'tasklist /fi "username eq {}" /fi "imagename eq explorer.exe" /nh'.format(device['user'])
+
+
+def task_command(device):
+    """用任务计划在 user 的桌面会话里前台运行 bat（窗口可见，与双击相同），命令立即返回。
+
+    Windows 的服务（sshd）启动的程序只能在后台会话运行，无法直接显示到桌面；
+    /it 任务由 Windows 在已登录用户的桌面会话中启动，/rl highest 以管理员权限运行。
+    """
+    bat = device['bat']
+    # 普通路径原样传入（与实测成功的命令一致）；含空格等字符时按 schtasks 文档写成 "\"路径\""。
+    tr = bat if re.fullmatch(r'[A-Za-z0-9:\\._\-]+', bat) else '"\\"{}\\""'.format(bat)
+    return ('schtasks /create /tn {0} /tr {1} /sc once /st 00:00 /rl highest /it /f'
+            ' && schtasks /run /tn {0}').format(TASK_NAME, tr)
+
+
+def logged_in(root, device, timeout=20):
+    """返回 True / False（已连接并确认）或 None（SSH 失败）及说明。"""
+    rc, text = run_remote(root, device, desktop_command(device), timeout)
+    if rc is None or rc == 255:
+        return None, text.splitlines()[-1] if text else '超时'
+    return 'explorer.exe' in text.lower(), text
+
+
+def send_foreground(root, cfg, device):
+    """foreground=true：已登录桌面时在桌面前台运行 bat；未登录（没有桌面可显示）时退回后台执行。返回 None 表示需退回。"""
+    desk, text = logged_in(root, device, cfg['command_timeout_seconds'])
+    if desk is None:
+        if any(m in text for m in SSH_FAILURES):
+            return False, 'SSH 连接失败：' + text
+        return None, ''
+    if not desk:
+        return None, '用户 {} 未登录桌面，改为后台执行；'.format(device['user'])
+    rc, out = run_remote(root, device, task_command(device), cfg['command_timeout_seconds'])
+    if rc == 0:
+        return True, '已在桌面前台启动 bat（任务计划 {}）'.format(TASK_NAME)
+    if rc == 255 and any(m in out for m in SSH_FAILURES):
+        return False, 'SSH 连接失败：' + (out.splitlines()[-1] if out else '未知错误')
+    return None, '前台启动失败（{}），改为后台执行；'.format(out.strip().splitlines()[-1] if out.strip() else 'exit={}'.format(rc))
+
+
+def send_shutdown(root, cfg, device):
+    """执行关机 bat。返回 (是否已送达, 说明)。"""
+    note = ''
+    if device.get('foreground'):
+        sent, note = send_foreground(root, cfg, device)
+        if sent is not None:
+            return sent, note
+    sent, detail = send_background(root, cfg, device)
+    return sent, note + detail
+
+
+def send_background(root, cfg, device):
+    rc, text = run_remote(root, device, bat_command(device), cfg['command_timeout_seconds'])
+    if rc is None:
+        return True, '已执行，{} 秒内未返回（通常是设备正在关机）'.format(cfg['command_timeout_seconds'])
+    if rc == 0:
+        return True, 'bat 已执行（exit=0）'
+    if rc == 255 and not any(m in text for m in SSH_FAILURES):
+        return True, '执行中连接被断开（通常是设备正在关机）'
+    if rc == 255:
+        return False, 'SSH 连接失败：' + (text.splitlines()[-1] if text else '未知错误')
+    last = text.strip().splitlines()[-1] if text.strip() else ''
+    if any(m in text for m in BAT_MISSING):
+        return False, '找不到 bat（{}）：{}'.format(device['bat'], last)
+    # 2.4.1：bat 已经运行过（只是返回码非 0），不再重复执行，避免每次重试都弹关机提示；只等待设备关机。
+    return True, 'bat 已执行但返回 exit={}{}；不再重复执行'.format(rc, '（' + last + '）' if last else '')
+
+
+def shutdown_device(root, cfg, device, deadline, stop, update):
+    """一台设备的安全关机：在线则发送 bat，然后反复检测直到确认离线或超过 deadline。"""
+    offline, sent, last_try = 0, False, None
+    update('checking', '检测设备状态')
+    while not stop.is_set():
+        if time.time() >= deadline:
+            update('timeout', '等待超时，设备仍在线' + ('（关机指令已发送）' if sent else '（关机指令未能送达）'))
+            return 'timeout'
+        state = probe(device)
+        if not state['online']:
+            offline += 1
+            if offline >= cfg['offline_confirm_checks']:
+                update('offline', '已确认关机' if sent else '开始时已离线 / 无响应，视为已关机')
+                return 'offline'
+            update('confirming', '无响应，确认中（{}/{}）'.format(offline, cfg['offline_confirm_checks']))
+        else:
+            if offline and sent:
+                update('sent', '设备仍有响应，等待关机')
+            offline = 0
+            if not sent and (last_try is None or time.monotonic() - last_try >= cfg['retry_seconds']):
+                update('sending', '正在执行关机 bat')
+                last_try = time.monotonic()
+                sent, detail = send_shutdown(root, cfg, device)
+                if sent:
+                    update('sent', detail + '，等待关机')
+                else:
+                    update('failed', '{}；{} 秒后重试'.format(detail, cfg['retry_seconds']))
+        stop.wait(cfg['check_interval_seconds'])
+    return 'aborted'
