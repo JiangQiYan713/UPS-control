@@ -189,7 +189,7 @@ class NutdashTests(unittest.TestCase):
         node_home = self.root / 'node'
         node_home.mkdir()
         action = node_home / 'actions.py'
-        previous = initial.replace(b"VERSION = '1.1.2'", b"VERSION = '1.1.1'")
+        previous = initial.replace(b"VERSION = '1.2.0'", b"VERSION = '1.1.2'")
         action.write_bytes(previous)
         response = io.BytesIO(envelope)
         with patch.object(manage, 'HOME', node_home), patch.object(manage, 'urlopen', return_value=response):
@@ -293,7 +293,7 @@ class NutdashTests(unittest.TestCase):
         def local_path(value):
             return source if value == cfg['legacy_bat'] else Path(value)
 
-        with patch.object(manage, 'HOME', self.root), patch.object(manage, 'Path', side_effect=local_path):
+        with patch.object(manage, 'HOME', self.root), patch.object(manage, 'Path', side_effect=local_path), patch.object(manage, 'run'):
             manage.adopt_windows_script(cfg)
             manage.adopt_windows_script(cfg)
         bat = self.root / 'safe_shutdown.bat'
@@ -335,18 +335,58 @@ class NutdashTests(unittest.TestCase):
                 actions.script_operation(encode(valid), 'test')
                 result = json.loads(output.call_args.args[0].split(' ', 1)[1])
                 self.assertEqual(result['tested'], str(valid))
-                self.assertEqual(actions.linux_script_path(), '')
+                self.assertEqual(actions.configured_script_path(), '')
                 actions.script_operation(encode(valid), 'preview')
                 result = json.loads(output.call_args.args[0].split(' ', 1)[1])
                 self.assertEqual(result['preview'], valid.read_text())
                 self.assertFalse(result['truncated'])
             actions.script_operation(encode(valid))
-            self.assertEqual(actions.linux_script_path(), str(valid))
+            self.assertEqual(actions.configured_script_path(), str(valid))
             with self.assertRaises(actions.subprocess.CalledProcessError):
                 actions.script_operation(encode(invalid))
-            self.assertEqual(actions.linux_script_path(), str(valid))
+            self.assertEqual(actions.configured_script_path(), str(valid))
             actions.script_operation('-')
-            self.assertEqual(actions.linux_script_path(), '')
+            self.assertEqual(actions.configured_script_path(), '')
+
+    @unittest.skipUnless(shutil.which('ssh-keygen'), '需要 OpenSSH 工具')
+    def test_targeted_ssh_update_requires_signature_and_never_changes_shared_feed(self):
+        from node import actions
+        signing, _ = distribution.keypair(self.root / distribution.SIGNING_KEY, 'test-signer')
+        action = self.root / 'actions.py'
+        active = (PACKAGE / 'node/actions.py').read_bytes()
+        action.write_bytes(active.replace(b"VERSION = '1.2.0'", b"VERSION = '1.1.2'"))
+        cfg = {'node_id': 'b' * 32, 'signing_key': signing}
+        (self.root / 'node.json').write_text(json.dumps(cfg))
+        signed, version, _ = distribution.sign_runner(PACKAGE, self.root)
+        self.assertFalse((self.root / distribution.UPDATE_FILE).exists())
+        with patch.object(actions, 'ROOT', self.root), patch.object(manage, 'HOME', self.root), patch.dict(
+                sys.modules, {'manage': manage}), patch.dict(actions.os.environ, {'SSH_ORIGINAL_COMMAND': 'nutdash-update ' + cfg['node_id']}):
+            with patch.object(actions.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(b'invalid'))):
+                with self.assertRaisesRegex(ValueError, '签名无效'):
+                    actions.main()
+            self.assertNotEqual(action.read_bytes(), active)
+            for state in ('updated', 'current'):
+                with patch.object(actions.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(signed))), patch('builtins.print') as reply:
+                    self.assertEqual(actions.main(), 0)
+                    reply.assert_called_once_with('NUTDASH_UPDATE {} {}'.format(version, state))
+                self.assertEqual(action.read_bytes(), active)
+
+    def test_windows_script_operations_validate_and_preview_without_execution(self):
+        from node import actions
+        script = self.root / 'custom.bat'
+        script.write_text('@echo off\nrem test', encoding='utf-8')
+        encoded = base64.urlsafe_b64encode(str(script).encode()).decode()
+        with patch.object(actions, 'ROOT', self.root), patch.object(actions, 'os', SimpleNamespace(name='nt')), patch.object(
+                manage, 'HOME', self.root), patch.dict(sys.modules, {'manage': manage}), patch.object(
+                actions, 'validate_windows_script', return_value=script) as validated, patch('builtins.print') as reply:
+            actions.script_operation(encoded, 'preview')
+            self.assertIn('rem test', reply.call_args.args[0])
+            self.assertEqual(actions.configured_script_path(), '')
+            actions.script_operation(encoded)
+            self.assertEqual(actions.local_command(), (script, ['cmd.exe', '/d', '/c', str(script)]))
+            validated.assert_called_with(str(script))
+            actions.script_operation('-')
+            self.assertEqual(actions.configured_script_path(), '')
 
     def test_node_script_rejects_unapproved_directories_and_exam_template(self):
         from node import actions

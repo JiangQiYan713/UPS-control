@@ -192,10 +192,9 @@ def device_command(data, args):
         return node_distribution.activate(data, device, args.allow_background)
     if args.operation == 'shutdown':
         return shutdown_devices(data, cfg, [device], args.confirm)
-    status = plan.probe(device)
-    rc, output = plan.check_device(data, device) if status['ssh_port'] else (1, 'SSH 端口不通')
-    print('{}：{}'.format(device['name'], output or ('连接和脚本检查通过' if rc == 0 else '检查失败')))
-    return int(rc != 0)
+    result = plan.inspect_device(data, device)
+    print('{}：{}'.format(device['name'], result['detail']))
+    return int(not result['ok'])
 
 
 def installed_files(package):

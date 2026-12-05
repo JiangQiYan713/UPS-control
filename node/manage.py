@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Local provisioning and signed updates for registered UPS Control nodes."""
 import argparse
-import ast
 import base64
 from contextlib import contextmanager
 import ctypes
@@ -17,11 +16,14 @@ import sys
 import tempfile
 from urllib.request import Request, HTTPRedirectHandler, HTTPSHandler, build_opener, urlopen
 
+if __package__:
+    from .actions import UPDATE_LIMIT, runner_version, verified_runner
+else:
+    from actions import UPDATE_LIMIT, runner_version, verified_runner
+
 WINDOWS = os.name == 'nt'
 HOME = Path(os.environ.get('SystemDrive', 'C:') + '/UPS-Node' if WINDOWS else '/opt/ups-node')
 SOURCE = Path(__file__).resolve().parent
-NAMESPACE = 'nutdash-node-v1'
-LIMIT = 1024 * 1024
 
 
 def run(*args, **kwargs):
@@ -175,6 +177,7 @@ def adopt_windows_script(cfg):
             raise ValueError('安装目录已有不同的关机脚本，已保留，请由管理员检查：' + str(candidate))
     if not target.exists():
         atomic(target, content)
+    run('icacls', str(target), '/setowner', '*S-1-5-32-544')
     print('原脚本已复制到 {}；原文件仍在 {}。'.format(target, origin))
 
 
@@ -194,6 +197,7 @@ def install(enable_updates, *, adopt_legacy=False, allow_background=False):
     HOME.mkdir(mode=0o700, exist_ok=True)
     if WINDOWS:
         run('icacls', str(HOME), '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
+        run('icacls', str(HOME), '/setowner', '*S-1-5-32-544')
     else:
         HOME.chmod(0o700)
     with lock('install.lock'):
@@ -265,16 +269,6 @@ def autostart(cfg, enable):
     return 0
 
 
-def runner_version(data):
-    tree = ast.parse(data)
-    for statement in tree.body:
-        if isinstance(statement, ast.Assign) and any(isinstance(x, ast.Name) and x.id == 'VERSION' for x in statement.targets):
-            value = ast.literal_eval(statement.value)
-            if isinstance(value, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value):
-                return tuple(map(int, value.split('.')))
-    raise ValueError('节点执行器版本无效')
-
-
 class NoUpdateRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -298,28 +292,12 @@ def update(cfg, apply):
     else:
         response = urlopen(url, timeout=15, context=context)
     with response:
-        envelope = response.read(LIMIT + 1)
-    if len(envelope) > LIMIT:
-        raise ValueError('节点更新包超过大小限制')
-    document = json.loads(envelope)
-    message = base64.b64decode(document['signed'], validate=True)
-    with tempfile.TemporaryDirectory() as temp:
-        base = Path(temp)
-        allowed = base / 'allowed-signers'
-        allowed.write_text('ups-monitor ' + cfg['signing_key'] + '\n', encoding='ascii')
-        signature = base / 'signature'
-        signature.write_text(document['signature'], encoding='ascii')
-        run('ssh-keygen', '-Y', 'verify', '-f', str(allowed), '-I', 'ups-monitor',
-            '-n', NAMESPACE, '-s', str(signature), input=message, capture_output=True)
-    metadata = json.loads(message)
+        envelope = response.read(UPDATE_LIMIT + 1)
     target = HOME / 'actions.py'
-    payload = base64.b64decode(metadata['runner'], validate=True)
-    new = runner_version(payload)
-    if '.'.join(map(str, new)) != metadata['version']:
-        raise ValueError('签名版本与节点执行器不一致')
+    payload, new = verified_runner(cfg, envelope)
     with lock('update.lock'):
         current = runner_version(target.read_bytes())
-        print('节点版本 {}，监控机发布版本 {}。'.format('.'.join(map(str, current)), metadata['version']))
+        print('节点版本 {}，监控机发布版本 {}。'.format('.'.join(map(str, current)), '.'.join(map(str, new))))
         if new > current and apply:
             atomic(target, payload)
             print('节点执行器已更新，下次请求使用新版。')

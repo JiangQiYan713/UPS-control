@@ -66,20 +66,26 @@ def update_token(data):
     return path.read_text(encoding='ascii')
 
 
-def publish(package, data):
+def sign_runner(package, data):
     payload = (package / 'node/actions.py').read_bytes()
     match = re.search(rb"^VERSION = '([0-9]+\.[0-9]+\.[0-9]+)'$", payload, re.MULTILINE)
     if not match:
         raise ValueError('节点执行器没有合法版本号')
     key = data / SIGNING_KEY
-    update_token(data)
     _, finger = keypair(key, 'nutdash-node-updates')
-    message = json.dumps({'version': match[1].decode('ascii'), 'runner': base64.b64encode(payload).decode('ascii')}).encode('ascii')
+    version = match[1].decode('ascii')
+    message = json.dumps({'version': version, 'runner': base64.b64encode(payload).decode('ascii')}).encode('ascii')
     signature = subprocess.check_output(['ssh-keygen', '-Y', 'sign', '-f', str(key), '-n', NAMESPACE],
                                         input=message, stderr=subprocess.DEVNULL)
     envelope = json.dumps({'signed': base64.b64encode(message).decode('ascii'), 'signature': signature.decode('ascii')})
-    atomic_write(data / UPDATE_FILE, envelope.encode('ascii'))
-    print('已签发节点版本 {}。签名公钥指纹：{}。'.format(match[1].decode('ascii'), finger))
+    return envelope.encode('ascii'), version, finger
+
+
+def publish(package, data):
+    update_token(data)
+    envelope, version, finger = sign_runner(package, data)
+    atomic_write(data / UPDATE_FILE, envelope)
+    print('已签发节点版本 {}。签名公钥指纹：{}。'.format(version, finger))
     return 0
 
 

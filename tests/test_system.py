@@ -473,9 +473,12 @@ class TestSystem(unittest.TestCase):
             client.request('GET','/api/status')
             status=json.loads(client.getresponse().read())
             self.assertEqual(status['plan']['current'], {'state': 'idle'})
-            for method, url in [('POST','/api/settings'),('POST','/api/scripts'),('POST','/api/login'),('POST','/api/device-script'),('PUT','/api/settings')]:
+            for method, url in [('POST','/api/settings'),('POST','/api/scripts'),('POST','/api/login'),('POST','/api/device-script'),
+                                ('POST','/api/device-update'),('PUT','/api/settings')]:
                 client.request(method,url,json.dumps({'automation':{'mode':'live'}}),{'Content-Type':'application/json'})
                 r=client.getresponse();self.assertEqual(r.status,405);r.read()
+            client.request('GET', '/api/device-check?device=win-node')
+            r = client.getresponse(); self.assertEqual(r.status, 404); r.read()
             self.assertEqual(self.app.status()['mode'],'dry-run')
             client.request('GET','/api/export.csv?hours=24')
             r=client.getresponse();self.assertEqual(r.status,200)
@@ -522,7 +525,10 @@ class TestSystem(unittest.TestCase):
         import subprocess
         from node_distribution import UPDATE_FILE, update_token
         self.with_plan(devices=[{'name': 'linux-node', 'ip': '192.0.2.8', 'user': 'root',
-                                 'node_id': 'a' * 32, 'platform': 'linux'}])
+                                 'node_id': 'a' * 32, 'platform': 'linux'},
+                                {'name': 'win-node', 'ip': '192.0.2.9', 'user': 'Admin',
+                                 'node_id': 'b' * 32, 'platform': 'win'},
+                                {'name': 'old-win', 'ip': '192.0.2.10', 'user': 'Admin', 'bat': r'C:\ups\old.bat'}])
         self.assertEqual(self.app.plan_status()['devices'][0]['script_path'], '/opt/ups-node/safe_shutdown.sh')
         token = update_token(self.root)
         (self.root / UPDATE_FILE).write_bytes(b'{"signed":"fixture"}')
@@ -590,6 +596,40 @@ class TestSystem(unittest.TestCase):
                     response = client.getresponse()
                     self.assertEqual(response.status, 200)
                     response.read()
+                    win_script = r'C:\UPS-Node\custom.bat'
+                    remote.return_value = {'path': win_script, 'default': r'C:\UPS-Node\safe_shutdown.bat'}
+                    client.request('POST', endpoint, json.dumps({'device': 'win-node', 'path': win_script}), {**headers, **action})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read())['path'], win_script)
+                network = {'ping': True, 'ssh_port': True, 'online': True}
+                with patch('plan.probe', return_value=network), patch('plan.check_device', return_value=(255, 'Permission denied')):
+                    client.request('GET', '/api/device-check?device=win-node', headers=headers)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    checked = json.loads(response.read())
+                    self.assertFalse(checked['ok'])
+                    self.assertEqual(checked['detail'], 'Permission denied')
+                    cached = self.app.plan_status()['devices'][1]
+                    self.assertTrue(cached['probe']['online'])
+                    self.assertFalse(cached['check']['ok'])
+                with patch('app.planlib.port_open', return_value=True), patch(
+                        'app.sign_runner', return_value=(b'signed-fixture', '1.2.0', 'fingerprint')), patch(
+                        'app.planlib.send_node_update', return_value={'updated': True, 'version': '1.2.0'}) as push:
+                    for node, fields, code in (('win-node', {**bearer, **action}, 401),
+                                               ('win-node', {**headers, **action, 'Origin': 'https://example.org'}, 403),
+                                               ('old-win', {**headers, **action}, 400),
+                                               ('win-node', {**headers, **action}, 200)):
+                        client.request('POST', '/api/device-update', json.dumps({'device': node}), fields)
+                        response = client.getresponse()
+                        self.assertEqual(response.status, code, node)
+                        outcome = json.loads(response.read())
+                        if code == 200:
+                            self.assertEqual(outcome['version'], '1.2.0')
+                    push.assert_called_once()
+                    self.assertEqual(push.call_args.args[1]['node_id'], 'b' * 32)
+                    self.assertEqual(push.call_args.args[2], b'signed-fixture')
+                    self.assertEqual((self.root / UPDATE_FILE).read_bytes(), b'{"signed":"fixture"}')
                 for method, url, code in (('GET', '/', 200), ('GET', '/api/settings', 200),
                                           ('POST', '/api/settings', 405)):
                     client.request(method, url, headers=headers)

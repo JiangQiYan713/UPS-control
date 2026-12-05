@@ -28,7 +28,7 @@ from layout import atomic_json
 from laptop_power import LaptopPower
 import plan as planlib
 
-VERSION = '2.5.0-rc.5'
+VERSION = '2.5.0-rc.7'
 LABELS = {'power_on_battery': '市电断开 / 电池供电', 'power_restored': '市电恢复',
           'low_battery': 'UPS 低电量', 'communication_lost': 'UPS 通信中断',
           'communication_restored': 'UPS 通信恢复', 'shutdown_due': '自动关机条件满足（旧版）',
@@ -218,6 +218,7 @@ class Controller:
         self.closed = False
         self.request_exit = None   # app.py 设置：安全关机完成后关闭自身服务
         self.device_status = {}
+        self.device_checks = {}
         self.device_scripts = {}
         self.sequence_pending = False
         self.plan_lock = threading.RLock()
@@ -874,37 +875,38 @@ class Controller:
             if observed_at >= previous_at:
                 self.device_scripts[name] = (observed_at, previous_path if path is None else path)
 
-    def refresh_device_script(self, device):
+    def inspect_device(self, device, network=None):
         name = device['name']
-        now = time.monotonic()
+        started = time.monotonic()
+        result = planlib.inspect_device(self.root, device, network)
         with self.plan_lock:
-            last, _ = self.device_scripts.get(name, (0, None))
-        if last and now - last < 120:
-            return
-        try:
-            outcome = planlib.device_script_path(self.root, device)
-        except (OSError, ValueError):
-            self.remember_device_script(name, None, now)
-        else:
-            self.remember_device_script(name, outcome['path'], now)
+            previous_at, _ = self.device_checks.get(name, (0, None))
+            if started >= previous_at:
+                self.device_checks[name] = (started, result)
+                self.device_status[name] = result['probe']
+        if result['ok'] and result['script']:
+            self.remember_device_script(name, result['script'], started)
+        return result
 
     def device_loop(self):
         """每 30 秒检测一次设备是否在线，供网页显示。"""
         while not self.stop.is_set():
             try:
                 devices = [d for d in self.plan_cfg['devices'] if d['enabled']]
-                results = {}
                 def check(d):
+                    name = d['name']
                     probe = planlib.probe(d)
-                    results[d['name']] = probe
-                    if probe['ssh_port'] and d.get('platform') in ('linux', 'nas'):
-                        self.refresh_device_script(d)
+                    with self.plan_lock:
+                        previous = self.device_status.get(name)
+                        self.device_status[name] = probe
+                        last, _ = self.device_checks.get(name, (0, None))
+                    if not previous or previous['ssh_port'] != probe['ssh_port'] or time.monotonic() - last >= 120:
+                        self.inspect_device(d, probe)
                 workers = [threading.Thread(target=check, args=(d,), daemon=True) for d in devices]
                 for t in workers:
                     t.start()
                 for t in workers:
-                    t.join(10)
-                self.device_status = results
+                    t.join(25)
             except Exception:
                 logging.exception('device monitor failed')
             self.stop.wait(30)
@@ -913,18 +915,24 @@ class Controller:
         with self.plan_lock:
             current = copy.deepcopy(self.plan)
             scripts = {name: path for name, (_, path) in self.device_scripts.items()}
+            checks = {name: {key: result[key] for key in ('ok', 'ts', 'version')}
+                      for name, (_, result) in self.device_checks.items()}
+            network = self.device_status.copy()
         cfg = self.plan_cfg
+        devices = []
+        for device in cfg['devices']:
+            name = device['name']
+            platform = device.get('platform', 'win')
+            legacy = 'node_id' not in device
+            default = planlib.DEFAULT_LINUX_SCRIPT if platform in ('linux', 'nas') else ''
+            devices.append({key: device[key] for key in ('name', 'ip', 'user', 'bat', 'port', 'enabled', 'foreground')})
+            devices[-1].update(platform=platform, probe=network.get(name), check=checks.get(name), legacy_ssh=legacy,
+                               script_path=device['bat'] if legacy else scripts.get(name) or default,
+                               script_path_default=not legacy and not scripts.get(name))
         return {'current': current, 'error': self.plan_error, 'configured': cfg['configured'],
                 'mode': 'dry-run' if self.plan_error else cfg['mode'],
                 'countdown_seconds': cfg['countdown_seconds'], 'device_wait_seconds': cfg['device_wait_seconds'],
-                'low_battery_immediate': cfg['low_battery_immediate'],
-                'devices': [dict(name=d['name'], ip=d['ip'], user=d['user'], bat=d['bat'], platform=d.get('platform', 'win'), port=d['port'],
-                                 enabled=d['enabled'], foreground=d['foreground'], probe=self.device_status.get(d['name']),
-                                 script_path=scripts.get(d['name']) or planlib.DEFAULT_LINUX_SCRIPT
-                                 if d.get('platform') in ('linux', 'nas') else d['bat'],
-                                 script_path_default=d.get('platform') in ('linux', 'nas') and not scripts.get(d['name']),
-                                 legacy_ssh='node_id' not in d)
-                            for d in cfg['devices']]}
+                'low_battery_immediate': cfg['low_battery_immediate'], 'devices': devices}
 
     def status(self):
         return {'version': VERSION, 'root': str(self.root), 'data_dir': str(self.root), 'package_dir': str(self.package), 'latest': self.latest, 'now': time.time(),

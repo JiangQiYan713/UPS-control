@@ -14,8 +14,12 @@ Linux/NAS 的默认关机脚本是 `/opt/ups-node/safe_shutdown.sh`。HTTPS 管�
 
 节点可在安装目录配置 Linux `safe_shutdown.sh` 或 Windows `safe_shutdown.bat` / `safe_shutdown.cmd`。Windows 同时存在两者时优先使用 `.cmd`。这些脚本以本机管理员权限运行，更新执行器时保留。没有自定义脚本时，节点调用系统关机命令。节点本地执行命令和从监控机执行真实关机前，都应确认服务和数据已准备好。
 
+执行器 1.2.0 支持在 HTTPS 管理页测试、预览和保存 Windows 安装目录内的 BAT/CMD 路径。选择的脚本和安装目录应由 Administrators 或 SYSTEM 拥有，且普通账户不能写入。管理员可在文件安全属性中核对权限，也可用 `icacls <脚本或目录> /setowner *S-1-5-32-544` 将所有者设为内置的 Administrators 组。测试会验证路径和权限，无需运行脚本。
+
 旧 Windows 节点的迁移包包含原 BAT 路径。用 `py -3 manage.py install --adopt-legacy` 接入，安装器会复制原脚本并只迁移监控机对应的普通公钥条目，原授权文件备份在 `C:\UPS-Node\authorized_keys.before-nutdash`。升级后的脚本从安装目录以 SYSTEM 身份执行。原条目使用桌面前台模式时，核对脚本可以后台运行再给安装命令加 `--allow-background`。安装成功后立刻在监控机执行 `nutdash device activate <设备名>`（原为前台也要加 `--allow-background`），再执行 `nutdash reload` 完成切换。
 
 `manage.py revoke` 仅撤销本包的 SSH 公钥条目。`manage.py autostart enable|disable` 控制定期更新任务。OpenSSH 服务的自启动由操作系统单独管理。Linux/NAS 非 systemd 系统请用厂商的任务调度界面。
 
 如果节点包配置了更新 URL，安装器默认注册每六小时运行一次的更新任务。`manage.py update check` 只检查版本，`manage.py update confirm` 下载并应用已签名的新执行器。TLS 连接检查正常的证书链和主机名。HTTPS 随包提供的下载凭据仅用于节点更新接口。若包内含监控机公用证书，节点同时信任该证书。更新使用包内固定的签名公钥，校验通过并且版本更高才原子替换 `actions.py`。节点标识、公钥授权、管理工具、自定义脚本都存放在执行器之外。更新联网失败会让任务返回失败，下次定时任务会重试；已装的执行器仍可用于关机。
+
+执行器 1.2.0 起可由 HTTPS 管理员通过 SSH 推送同样的签名更新，只更新选中的节点。这条路径使用现有受限 SSH 入口，无需节点访问更新 URL。旧执行器先通过上述拉取方式更新一次，或从新部署包重装。

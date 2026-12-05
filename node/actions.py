@@ -1,18 +1,72 @@
 """Versioned, platform-neutral node shutdown entry point."""
+import ast
 import base64
 import binascii
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
+import tempfile
 
-VERSION = '1.1.2'
+VERSION = '1.2.0'
 ROOT = Path(__file__).resolve().parent
+UPDATE_LIMIT = 1024 * 1024
+UPDATE_NAMESPACE = 'nutdash-node-v1'
 
 
-def linux_script_path():
+def runner_version(data):
+    tree = ast.parse(data)
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign) and any(isinstance(x, ast.Name) and x.id == 'VERSION' for x in statement.targets):
+            value = ast.literal_eval(statement.value)
+            if isinstance(value, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', value):
+                return tuple(map(int, value.split('.')))
+    raise ValueError('节点执行器版本无效')
+
+
+def verified_runner(cfg, envelope):
+    if len(envelope) > UPDATE_LIMIT:
+        raise ValueError('节点更新包超过大小限制')
+    document = json.loads(envelope)
+    message = base64.b64decode(document['signed'], validate=True)
+    with tempfile.TemporaryDirectory() as directory:
+        base = Path(directory)
+        allowed = base / 'allowed-signers'
+        allowed.write_text('ups-monitor ' + cfg['signing_key'] + '\n', encoding='ascii')
+        signature = base / 'signature'
+        signature.write_text(document['signature'], encoding='ascii')
+        subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(allowed), '-I', 'ups-monitor',
+                        '-n', UPDATE_NAMESPACE, '-s', str(signature)], input=message, capture_output=True,
+                       check=True, timeout=10)
+    metadata = json.loads(message)
+    payload = base64.b64decode(metadata['runner'], validate=True)
+    version = runner_version(payload)
+    if '.'.join(map(str, version)) != metadata['version']:
+        raise ValueError('签名版本与节点执行器不一致')
+    return payload, version
+
+
+def receive_update(cfg):
+    from manage import atomic, lock
+    envelope = sys.stdin.buffer.read(UPDATE_LIMIT + 1)
+    try:
+        payload, offered = verified_runner(cfg, envelope)
+    except (ValueError, KeyError, TypeError, SyntaxError, subprocess.SubprocessError) as exc:
+        raise ValueError('签名无效或更新包损坏') from exc
+    target = ROOT / 'actions.py'
+    with lock('update.lock'):
+        current = runner_version(target.read_bytes())
+        if offered > current:
+            atomic(target, payload)
+    result = 'updated' if offered > current else 'current'
+    print('NUTDASH_UPDATE {} {}'.format('.'.join(map(str, max(current, offered))), result))
+    return 0
+
+
+def configured_script_path():
     configured = ROOT / 'script-path.json'
     if configured.is_symlink():
         raise ValueError('脚本路径配置不能是符号链接')
@@ -73,10 +127,46 @@ def check_script(path):
     return script
 
 
+def validate_windows_script(value):
+    path = Path(value)
+    if (not path.is_absolute() or path.parent != ROOT or path.suffix.lower() not in ('.bat', '.cmd')
+            or any(c in path.name for c in '%!&|^<>()"') or ':' in path.name):
+        raise ValueError('请选择节点安装目录内的 BAT/CMD 绝对路径，文件名不得包含批处理控制字符')
+    if not path.is_file():
+        raise ValueError('受控节点上的 BAT/CMD 不存在：' + value)
+    for item in (ROOT, path):
+        if item.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError('安装目录及脚本必须为实际路径，不能使用链接或重解析点')
+    # A SYSTEM task may only run a custom script that ordinary accounts cannot replace or edit.
+    acl_check = (
+        "$ErrorActionPreference='Stop'; $trusted=@('S-1-5-18','S-1-5-32-544'); "
+        "foreach($path in @($env:UPS_SCRIPT_ROOT,$env:UPS_SCRIPT_FILE)){ "
+        "$acl=Get-Acl -LiteralPath $path; "
+        "if($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted){exit 2}; "
+        "foreach($rule in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){ "
+        "if($rule.AccessControlType -eq 'Allow' -and $rule.IdentityReference.Value -notin $trusted "
+        "-and ([int]$rule.FileSystemRights -band 852310)){exit 2}}}; exit 0"
+    )
+    check = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', acl_check],
+                           env=dict(os.environ, UPS_SCRIPT_ROOT=str(ROOT), UPS_SCRIPT_FILE=str(path)),
+                           capture_output=True, timeout=8)
+    if check.returncode:
+        raise ValueError('安装目录和脚本须由 Administrators 或 SYSTEM 所有，且仅允许这两者写入')
+    return path
+
+
+def default_script(windows):
+    if not windows:
+        return ROOT / 'safe_shutdown.sh'
+    cmd = ROOT / 'safe_shutdown.cmd'
+    bat = ROOT / 'safe_shutdown.bat'
+    return cmd if cmd.exists() or cmd.is_symlink() else bat
+
+
 def script_operation(encoded=None, operation='set'):
-    if os.name == 'nt':
-        raise ValueError('仅 Linux/NAS 节点支持此脚本操作')
-    default = ROOT / 'safe_shutdown.sh'
+    windows = os.name == 'nt'
+    default = default_script(windows)
+    validate = validate_windows_script if windows else check_script
     details = {}
     if encoded is not None:
         value = script_argument(encoded)
@@ -84,30 +174,30 @@ def script_operation(encoded=None, operation='set'):
             from manage import atomic, lock
             with lock('shutdown.lock'):
                 if value:
-                    check_script(value)
+                    validate(value)
                 atomic(ROOT / 'script-path.json', json.dumps({'path': value}).encode('utf-8'))
         else:
-            script = check_script(value or default)
+            script = validate(str(value or default))
             details['tested'] = str(script)
             if operation == 'preview':
                 with script.open('rb') as source:
                     content = source.read(8193)
-                details.update(preview=content[:8192].decode('utf-8', errors='replace'), truncated=len(content) > 8192)
-    print('NUTDASH_SCRIPT ' + json.dumps(dict(path=linux_script_path(), default=str(default), **details)))
+                try:
+                    preview = content[:8192].decode('utf-8-sig')
+                except UnicodeDecodeError:
+                    preview = content[:8192].decode('mbcs' if windows else 'utf-8', errors='replace')
+                details.update(preview=preview, truncated=len(content) > 8192)
+    print('NUTDASH_SCRIPT ' + json.dumps(dict(path=configured_script_path(), default=str(default), **details)))
     return 0
 
 
 def local_command():
     windows = os.name == 'nt'
-    configured = '' if windows else linux_script_path()
+    configured = configured_script_path()
     if configured:
-        local = validate_linux_script(configured)
-        return local, ['/bin/bash', str(local)]
-    local = ROOT / ('safe_shutdown.cmd' if windows else 'safe_shutdown.sh')
-    if windows and not local.exists() and not local.is_symlink():
-        bat = ROOT / 'safe_shutdown.bat'
-        if bat.exists() or bat.is_symlink():
-            local = bat
+        local = validate_windows_script(configured) if windows else validate_linux_script(configured)
+        return local, ['cmd.exe', '/d', '/c', str(local)] if windows else ['/bin/bash', str(local)]
+    local = default_script(windows)
     if local.is_symlink():
         raise ValueError('safe_shutdown 不得为符号链接')
     if local.is_file():
@@ -133,6 +223,8 @@ def main():
     config = json.loads((ROOT / 'node.json').read_text(encoding='utf-8'))
     windows = os.name == 'nt'
     command = os.environ.get('SSH_ORIGINAL_COMMAND', '')
+    if command == 'nutdash-update ' + config['node_id']:
+        return receive_update(config)
     if command == 'nutdash-script-get ' + config['node_id']:
         return script_operation()
     for operation in ('set', 'test', 'preview'):

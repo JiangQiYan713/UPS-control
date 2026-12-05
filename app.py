@@ -18,6 +18,7 @@ import secrets
 import signal
 import ssl
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -25,7 +26,7 @@ from urllib.parse import urlsplit, parse_qs
 
 from core import Controller, SCRIPT_NAMES, LABELS, utc
 import layout
-from node_distribution import UPDATE_FILE, UPDATE_TOKEN
+from node_distribution import UPDATE_FILE, UPDATE_TOKEN, sign_runner
 import plan as planlib
 
 ROOT = Path(__file__).resolve().parent      # 程序包：代码与网页
@@ -162,14 +163,33 @@ class Handler(BaseHTTPRequestHandler):
                 return True
         return self.authorize()
 
-    def device_script(self, name, path=None, operation="set"):
+    def selected_device(self, name):
         device = next((node for node in self.app.plan_cfg['devices'] if node['name'] == name), None)
-        if device is None or device.get('platform') not in ('linux', 'nas'):
-            raise ValueError('请选择已登记的 Linux/NAS 节点')
+        if device is None:
+            raise ValueError('请选择已登记的节点')
+        return device
+
+    def device_script(self, name, path=None, operation="set"):
+        device = self.selected_device(name)
+        if 'node_id' not in device:
+            raise ValueError('旧 Windows SSH/BAT 节点只能检查连接。请先安装节点包并接入受管模式')
         started = time.monotonic()
         result = planlib.device_script_path(self.app.root, device, path, operation=operation)
         if operation == 'set':
             self.app.remember_device_script(name, result['path'], started if path is None else time.monotonic())
+        return result
+
+    def update_device(self, name):
+        device = self.selected_device(name)
+        if 'node_id' not in device:
+            raise ValueError('旧 Windows SSH/BAT 节点请用 device repackage --push 传包，再安装并接入受管模式')
+        if not planlib.port_open(device['ip'], device['port']):
+            raise ValueError('SSH 端口不通，未向节点发送更新')
+        with (self.app.root / 'runtime/nutdash.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            envelope, _, _ = sign_runner(ROOT, self.app.root)
+            result = planlib.send_node_update(self.app.root, device, envelope)
+        self.app.store.audit('device_update', '{}: {}'.format(name, result['version']))
         return result
 
     def do_GET(self):
@@ -196,6 +216,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(503, {'error': '安全关机：数据库已断开，本机正在关机'})
             if path == '/api/status':
                 return self.send(200, self.app.status())
+            if path == '/api/device-check':
+                if self.server.credentials is None:
+                    return self.send(404, {'error': '请通过 HTTPS 检查节点连接'})
+                device = self.selected_device(q.get('device', [''])[0])
+                return self.send(200, self.app.inspect_device(device))
             if path == '/api/device-script':
                 if self.server.credentials is None:
                     return self.send(404, {'error': '请通过 HTTPS 管理节点的脚本路径'})
@@ -269,9 +294,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorize():
             return
-        if (self.command != 'POST' or self.server.credentials is None
-                or urlsplit(self.path).path != '/api/device-script'):
-            return self.send(405, {'error': '请通过 HTTPS 管理节点的脚本路径'}, extra={'Allow': 'GET'})
+        path = urlsplit(self.path).path
+        if self.command != 'POST' or self.server.credentials is None or path not in ('/api/device-script', '/api/device-update'):
+            return self.send(405, {'error': '请通过 HTTPS 管理节点'}, extra={'Allow': 'GET'})
         if not self.same_https_origin():
             return self.send(403, {'error': '请从当前 HTTPS 面板提交修改'})
         if self.app.closed:
@@ -283,6 +308,14 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 4096:
                 raise ValueError('请求长度无效')
             change = json.loads(self.rfile.read(size))
+            if path == '/api/device-update':
+                if not isinstance(change, dict) or set(change) != {'device'} or not isinstance(change['device'], str):
+                    raise ValueError('请选择要更新的节点')
+                with self.app.plan_lock:
+                    busy = self.app.plan['state'] != 'idle'
+                if busy:
+                    return self.send(409, {'error': '断电倒计时或安全关机期间暂不能更新节点'})
+                return self.send(200, self.update_device(change['device']))
             if (not isinstance(change, dict) or set(change) - {'device', 'path', 'operation'}
                     or not isinstance(change.get('path'), str) or not isinstance(change.get('device'), str)):
                 raise ValueError('请选择节点并输入脚本路径')
@@ -299,6 +332,11 @@ class Handler(BaseHTTPRequestHandler):
             if operation == 'set':
                 self.app.store.audit('device_script_changed', '{}: {}'.format(change['device'], result['path'] or '恢复默认'))
             return self.send(200, result)
+        except BlockingIOError:
+            return self.send(409, {'error': '另一个 nutdash 运维操作正在执行'})
+        except subprocess.SubprocessError:
+            logging.exception('Node update failed')
+            return self.send(400, {'error': '无法生成签名更新，请检查监控机 OpenSSH 工具及签名密钥'})
         except (ValueError, OSError) as exc:
             return self.send(400, {'error': str(exc)})
 

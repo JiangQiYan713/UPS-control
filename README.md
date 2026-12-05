@@ -1,4 +1,10 @@
-# UPS Control Portable 2.5.0-rc.6
+# UPS Control Portable 2.5.0-rc.7
+
+## 2.5.0-rc.7 网页节点管理
+
+- 运行概览分别显示网络探测和 SSH/脚本检查。HTTPS 管理员可在“安全关机 → 受控节点”选择任一设备，点击“检查连接”，结果与 `nutdash device check` 使用相同检查。
+- “推送签名更新”通过 SSH 向当前选中的受管节点发送签名执行器。仅更新 `actions.py`，节点核对签名和版本后再替换。它不会修改供其它节点定时拉取的更新源。节点先要运行 `1.2.0` 或更新版本。已安装但版本较旧的节点，可在监控机执行 `sudo nutdash device publish`，再在节点执行 `manage.py update confirm` 或等定时拉取。离线包可从新生成的节点 ZIP 重装执行器。
+- 受管 Windows 节点可通过 HTTPS 测试、预览、保存 `C:\UPS-Node` 内的 BAT/CMD 路径。自定义脚本及目录须仅允许 Administrators 和 SYSTEM 写入且由其中之一拥有。这里只测试路径和权限。旧 Windows SSH/BAT 条目可做连接检查，接入受管模式后可修改路径及推送。
 
 ## 2.5.0-rc.6 节点重新打包
 

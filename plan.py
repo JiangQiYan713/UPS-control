@@ -163,12 +163,13 @@ def ssh_command(root, device, remote):
             '{}@{}'.format(device['user'], device['ip']), remote]
 
 
-def run_remote(root, device, remote, timeout, *, output_limit=500):
+def run_remote(root, device, remote, timeout, *, output_limit=500, payload=None):
     """返回 (returncode 或 None=超时, 输出文本)。"""
     if not shutil.which('ssh'):
         return 255, '本机没有 ssh 命令（请安装 openssh-client）'
     try:
-        p = subprocess.run(ssh_command(root, device, remote), stdin=subprocess.DEVNULL,
+        source = {'stdin': subprocess.DEVNULL} if payload is None else {'input': payload}
+        p = subprocess.run(ssh_command(root, device, remote), **source,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     except subprocess.TimeoutExpired:
         return None, ''
@@ -237,19 +238,44 @@ def check_device(root, device, timeout=20):
     return run_remote(root, device, 'cmd /c dir /b "{}"'.format(device['bat']), timeout)
 
 
+def inspect_device(root, device, network=None):
+    network = probe(device) if network is None else network
+    rc, text = check_device(root, device) if network['ssh_port'] else (1, 'SSH 端口不通')
+    version, script = '', ''
+    if rc == 0 and 'node_id' in device:
+        prefix = 'NUTDASH_OK ' + device['node_id'] + ' '
+        reply = next((line[len(prefix):] for line in text.splitlines() if line.startswith(prefix)), '')
+        version, _, script = reply.partition(' ')
+    return {'ok': rc == 0, 'detail': text or ('连接和脚本检查通过' if rc == 0 else 'SSH 或脚本检查失败'),
+            'probe': network, 'version': version, 'script': script, 'ts': time.time()}
+
+
+def send_node_update(root, device, payload):
+    rc, text = run_remote(root, device, 'nutdash-update ' + device['node_id'], 25, payload=payload)
+    for line in text.splitlines():
+        match = re.fullmatch(r'NUTDASH_UPDATE (\d+\.\d+\.\d+) (updated|current)', line)
+        if rc == 0 and match:
+            return {'version': match[1], 'updated': match[2] == 'updated'}
+    if '请求与此节点的授权或标识不匹配' in text:
+        raise ValueError('节点执行器暂不支持网页推送。请先通过签名更新源升级一次，或用新部署包重装执行器')
+    raise ValueError('无法确认节点已更新：' + (text or 'SSH 无应答或超时，请重新检查节点版本'))
+
+
 def script_request_error(root, device, code, text):
     if code is None:
         return '等待节点 SSH 响应超时，无法验证脚本路径'
     if code == 255:
         return '节点 SSH 连接或公钥认证失败：' + (text or '没有返回诊断信息')
-    if '请求与此节点的授权或标识不匹配' in text or not text:
+    if ('请求与此节点的授权或标识不匹配' in text or not text
+            or device.get('platform') == 'win' and '仅 Linux/NAS 节点支持此脚本操作' in text):
         check_code, report = check_device(root, device)
         prefix = 'NUTDASH_OK ' + device['node_id'] + ' '
         if check_code == 0:
             line = next((line for line in report.splitlines() if line.startswith(prefix)), '')
             version = line[len(prefix):].split(' ', 1)[0]
             if version:
-                return 'SSH 已连接，节点执行器为 {}。网页路径管理需要支持路径协议的执行器（至少 1.1.0）'.format(version)
+                minimum = '1.2.0' if device.get('platform') == 'win' else '1.1.0'
+                return 'SSH 已连接，节点执行器为 {}。当前平台的网页路径管理需要至少 {}。{}'.format(version, minimum, text)
         return '节点未识别路径请求，请核对部署包的节点标识并更新节点执行器。' + (' 节点回复：' + report if report else '')
     return text
 

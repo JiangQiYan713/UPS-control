@@ -24,7 +24,7 @@
 <button data-page="settings">⚙ <span>配置查看</span></button>
 <button data-page="migration">⇄ <span>迁移与审计</span></button>
 </nav>
-<div class="aside-footer"><span class="dot"></span>HTTPS 可管理节点脚本路径<br><small id="version">PORTABLE / v2.5.0-rc.5</small></div>
+<div class="aside-footer"><span class="dot"></span>HTTPS 可管理受控节点<br><small id="version">PORTABLE</small></div>
 </div>
 </aside>
 <main>
@@ -68,8 +68,8 @@
 <article><span>电池估算电量</span><strong id="charge">—</strong><small>% / 非精密电量计</small></article>
 </div>
 <div class="panel">
-<div class="panel-heading"><div><h2>关机设备列表</h2><p>每 30 秒检测一次（ping 或 SSH 端口有响应即为在线）。列表在 shutdown/shutdown.json 中配置。</p></div></div>
-<div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>当前</th><th>ping / SSH 端口</th><th>关机脚本</th></tr></thead><tbody id="devices-body"></tbody></table></div>
+<div class="panel-heading"><div><h2>关机设备列表</h2><p>网络探测约每 30 秒刷新，SSH 登录及脚本检查约每 2 分钟刷新。</p></div></div>
+<div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>网络状态</th><th>ping / SSH 端口</th><th>关机脚本</th><th>SSH 与脚本检查</th></tr></thead><tbody id="devices-body"></tbody></table></div>
 </div>
 <div class="panel">
 <div class="panel-heading">
@@ -106,12 +106,17 @@
 <section id="page-plan" class="page hidden">
 <div class="notice"><strong>修改方式</strong><p>设备名单、时长和本机脚本在服务器配置。编辑数据目录 <code class="data-dir">UPS-Control-data</code> 中的 <code>shutdown/shutdown.json</code>（设备与时长）和 <code>scripts/*.sh</code>（本机脚本），然后在程序目录执行 <code>sudo bash stop.sh &amp;&amp; sudo bash start.sh</code> 生效。连接检查：<code>sudo python3 app.py devices-check</code>。</p></div>
 <div class="panel hidden" id="device-script-panel">
-<h2>Linux / NAS 节点关机脚本</h2>
+<h2>受控节点</h2>
 <form id="device-script-form">
 <label for="device-script-node">节点</label>
 <select id="device-script-node"><option value="">选择节点</option></select>
+<div class="toolbar">
+<button id="device-check" type="button" disabled>检查连接</button>
+<button id="device-update" type="button" disabled>推送签名更新</button>
+</div>
+<p id="device-management-result" role="status" aria-live="polite"></p>
 <label for="device-script-path">脚本绝对路径</label>
-<input id="device-script-path" type="text" placeholder="/opt/ups-node/safe_shutdown.sh" maxlength="240" disabled>
+<input id="device-script-path" type="text" maxlength="240" disabled>
 <p>留空后保存可恢复默认路径。默认脚本缺失时，使用系统关机。</p>
 <div class="toolbar">
 <button id="device-script-test" type="submit" value="test" disabled>测试路径</button>

@@ -58,12 +58,15 @@ function renderDeviceRow(device) {
     probe.online ? badge('在线') : badge('离线','warn');
   const ping = probe ? (probe.ping === null ? '无 ping' : probe.ping ? '通' : '不通') : '—';
   const ssh = probe ? (probe.ssh_port ? '开放' : '不通') : '—';
-  const script = device.script_path || device.bat || device.platform;
-  const hint = device.script_path_default ? '<br><small>默认位置 · 用 SSH 检查确认</small>' :
+  const script = device.script_path === 'system' ? '系统关机命令' : device.script_path || device.bat || '路径待确认';
+  const hint = device.script_path_default && device.script_path ? '<br><small>默认位置 · 用 SSH 检查确认</small>' :
     device.legacy_ssh ? '<br><small>兼容模式 · SSH BAT</small>' : '';
+  const check = device.check;
+  const connection = !check ? badge('待检查') : badge(check.ok ? '通过' : '失败', check.ok ? '' : 'warn') +
+    '<br><small>'+escape(when(check.ts))+(check.version ? ' · v'+escape(check.version) : '')+'</small>';
   return '<tr><td>'+escape(device.name)+'</td><td>'+escape(device.ip)+':'+device.port+
     '</td><td>'+online+'</td><td>'+ping+' / '+ssh+'</td><td><code>'+escape(device.user)+
-    ' · '+escape(script)+'</code>'+hint+'</td></tr>';
+    ' · '+escape(script)+'</code>'+hint+'</td><td>'+connection+'</td></tr>';
 }
 function renderStatus(s) {
   status = s; clockOffset = s.now - Date.now()/1000;
@@ -77,7 +80,7 @@ function renderStatus(s) {
   $('power-description').textContent=!fresh?(latest?.error||'后台正在等待有效读数；不会将通信中断当作断电。'):mode==='OB'?`断电检测于 ${when(s.machine.since)} · 已持续 ${Math.max(0,Math.round(s.now-s.machine.since))} 秒`:`最近采样 ${when(latest.ts)} · 状态 ${v['ups.status']||'—'}`;
   for (const [id,key] of [['input-voltage','input.voltage'],['output-voltage','output.voltage'],['load','ups.load'],['charge','battery.charge']]) $(id).textContent=fresh?(v[key]??'—'):'—';
   $('devices-body').innerHTML = s.plan.devices.length ? s.plan.devices.map(renderDeviceRow).join('') :
-    '<tr><td colspan="5">尚未配置设备。详见数据目录 shutdown/README.md。</td></tr>';
+    '<tr><td colspan="6">尚未配置设备。详见数据目录 shutdown/README.md。</td></tr>';
   const threadText=Object.entries(s.threads).filter(([k])=>!k.startsWith('device-')).map(([k,v])=>`${k}: ${v?'运行':'停止'}`).join(' / ');
   definition('health',[['NUT 目标',settings?.ups_enabled===false?'采集已暂停':settings?.ups||'—'],['执行模式',s.mode==='live'?'实际执行':'演练 · 不执行 bat 和关机'],['后台任务',threadText],['低电量标志',s.machine.low?'LB':'未触发'],['笔记本节电',s.laptop_power?.power_saver?'节电中':s.laptop_power?.enabled?'待命':'—']]);
   const counts=Object.fromEntries(s.mail.map(r=>[r.status,r.count]));
@@ -166,13 +169,13 @@ async function loadEvents(){
 }
 function populateScriptNodes(devices) {
   if (location.protocol !== 'https:') return;
-  const nodes = devices.filter(d=>['linux','nas'].includes(d.platform));
-  $('device-script-panel').classList.toggle('hidden', nodes.length === 0);
+  $('device-script-panel').classList.toggle('hidden', devices.length === 0);
   const select = $('device-script-node');
   const previous = select.value;
-  select.replaceChildren(new Option('选择节点', ''), ...nodes.map(d=>new Option(d.name, d.name)));
-  if (nodes.some(d=>d.name === previous)) select.value = previous;
+  select.replaceChildren(new Option('选择节点', ''), ...devices.map(d=>new Option(d.name, d.name)));
+  if (devices.some(d=>d.name === previous)) select.value = previous;
 }
+const selectedDevice = ()=>status?.plan.devices.find(d=>d.name === $('device-script-node').value);
 const scriptButtons = ['device-script-test','device-script-preview','device-script-save'];
 function disableScriptActions(disabled) {
   $('device-script-path').disabled = disabled;
@@ -183,32 +186,88 @@ function clearDevicePreview() {
   preview.textContent = '';
   preview.classList.add('hidden');
 }
+let scriptLoad = 0;
 async function loadDeviceScript() {
   const select = $('device-script-node');
   const name = select.value;
   const input = $('device-script-path');
   const message = $('device-script-result');
+  const loading = ++scriptLoad;
   disableScriptActions(true);
   clearDevicePreview();
   input.value = '';
+  input.placeholder = '';
   message.textContent = name ? '正在读取节点配置…' : '';
   if (!name) return;
+  const device = selectedDevice();
+  if (device?.legacy_ssh) {
+    input.value = device.bat;
+    message.textContent = '此 Windows 节点使用 SSH/BAT。安装并激活节点包后可管理路径和推送更新。';
+    return;
+  }
   try {
     const result = await api('device-script?device='+encodeURIComponent(name));
-    if (select.value !== name) return;
+    if (loading !== scriptLoad) return;
     input.value = result.path;
     input.placeholder = result.default;
     disableScriptActions(false);
     message.textContent = '当前路径：'+(result.path || result.default);
   } catch (error) {
-    if (select.value === name) {
-      input.placeholder = '/opt/ups-node/safe_shutdown.sh';
+    if (loading === scriptLoad) {
+      input.placeholder = device?.platform === 'win' ? 'C:\\UPS-Node\\safe_shutdown.bat' : '/opt/ups-node/safe_shutdown.sh';
       disableScriptActions(false);
       message.textContent = '读取当前配置失败：'+error.message;
     }
   }
 }
-$('device-script-node').addEventListener('change', loadDeviceScript);
+function setManagementButtons(busy) {
+  const device = selectedDevice();
+  $('device-check').disabled = busy || !device;
+  $('device-update').disabled = busy || !device || device.legacy_ssh;
+}
+async function checkSelected(name) {
+  const result = await api('device-check?device='+encodeURIComponent(name));
+  renderStatus(await api('status'));
+  return (result.ok?'SSH 与脚本检查通过 · ':'SSH 或脚本检查失败 · ')+result.detail;
+}
+async function manageSelected(update) {
+  const select = $('device-script-node');
+  const device = selectedDevice();
+  if (!device) return;
+  if (update && !window.confirm('向「'+device.name+'」推送签名执行器更新？')) return;
+  const message = $('device-management-result');
+  select.disabled = true;
+  setManagementButtons(true);
+  const pathDisabled = $('device-script-path').disabled;
+  let refreshed = false;
+  disableScriptActions(true);
+  message.textContent = update ? '正在向节点推送签名更新…' : '正在验证 SSH 登录与脚本…';
+  try {
+    if (update) {
+      const result = await api('device-update', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device:device.name})});
+      message.textContent = (result.updated?'节点已更新至 v':'节点已运行 v')+result.version;
+      const outcome = await checkSelected(device.name).catch(error=>'刷新检查结果失败 · '+error.message);
+      message.textContent += ' · '+outcome;
+      await loadDeviceScript();
+      refreshed = true;
+    } else {
+      message.textContent = await checkSelected(device.name);
+    }
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    select.disabled = false;
+    setManagementButtons(false);
+    if (!refreshed) disableScriptActions(pathDisabled);
+  }
+}
+$('device-check').addEventListener('click', ()=>manageSelected(false));
+$('device-update').addEventListener('click', ()=>manageSelected(true));
+$('device-script-node').addEventListener('change', ()=>{
+  $('device-management-result').textContent = '';
+  setManagementButtons(false);
+  loadDeviceScript();
+});
 $('device-script-path').addEventListener('input', clearDevicePreview);
 $('device-script-form').addEventListener('submit', async event => {
   event.preventDefault();
@@ -219,6 +278,7 @@ $('device-script-form').addEventListener('submit', async event => {
   const operation = event.submitter?.value || 'test';
   const request = {device: select.value, path: input.value, operation};
   select.disabled = true;
+  setManagementButtons(true);
   disableScriptActions(true);
   clearDevicePreview();
   message.textContent = '正在联系节点…';
@@ -229,7 +289,7 @@ $('device-script-form').addEventListener('submit', async event => {
       message.textContent = '已保存：'+(result.path || result.default);
       renderStatus(await api('status'));
     } else if (operation === 'test') {
-      message.textContent = '路径、权限和 Bash 语法检查通过：'+result.tested;
+      message.textContent = (selectedDevice()?.platform === 'win' ? 'BAT/CMD 路径和权限检查通过：' : '路径、权限和 Bash 语法检查通过：')+result.tested;
     } else {
       const preview = $('device-script-content');
       preview.textContent = result.preview;
@@ -240,6 +300,7 @@ $('device-script-form').addEventListener('submit', async event => {
     message.textContent = error.message;
   } finally {
     select.disabled = false;
+    setManagementButtons(false);
     disableScriptActions(false);
   }
 });
