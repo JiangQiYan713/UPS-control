@@ -1,4 +1,8 @@
-# UPS Control Portable 2.5.0-rc.5
+# UPS Control Portable 2.5.0-rc.6
+
+## 2.5.0-rc.6 节点重新打包
+
+已有节点可以按设备名重新生成部署包。旧 Windows 节点可用现有 SSH 连接传送 ZIP，安装时沿用已有 BAT 的内容并在原条目上切换为受管模式。
 
 ## 2.5.0-rc.5 Matrix 只读查询与节点诊断
 
@@ -57,6 +61,18 @@ sudo nutdash reload
 生成的 ZIP 位于 `UPS-Control-data/node-export/`。每台节点各生成一份，包内包含节点标识、地址、监控机公钥与指纹、更新签名公钥以及平台通用的安装和执行脚本。请一次性将 ZIP 拷到对应节点，解压到仅管理员可写的临时目录后，按包内 README 安装。更新后二进制执行逻辑从签名更新源获取，无需再搬运 ZIP。若不提供 `--ip`，命令会交互询问。默认尝试使用监控机上次成功启动的局域网监听地址。若该地址是回环或通配地址，请提供 `--update-url`，或用 `--offline` 明确关闭更新。Windows 默认 SSH 账户为 Administrator，可通过 `--user` 选择本机已有的管理员账户。Linux/NAS 使用 root 的受限公钥入口。可用 `--ssh-source` 将该公钥限制到监控机的固定来源 IP。
 
 `sudo nutdash device publish` 将当前监控机程序包中的节点执行器版本指定为最新版并签名。面板的 `/node-updates/current.json` 只提供这一通用签名包。HTTPS 节点使用随包分发、仅能下载更新的独立凭据。一份签名更新可供所有兼容节点使用。只有签名正确且版本更高时，节点才会安装。监控机中的两套私钥均保存在管理数据目录内。发布新版时提高 `node/actions.py` 的版本号，再部署到监控机并执行 publish。节点包对系统管理工具的依赖和 NAS 适用范围见包内 README。
+
+### 已有节点重新打包
+
+`sudo nutdash device repackage '设备名'` 按现有条目生成专属 ZIP，保留设备配置和已有的节点标识。已有旧包时沿用更新地址、离线状态和 SSH 来源限制，可用 `--update-url` 或 `--offline` 调整本次安装包。若旧包已丢失，按监控机当前监听地址推断更新地址，也可显式指定。
+
+对仅有 SSH 公钥和 BAT 的 Windows 条目，操作顺序如下。
+
+1. 在监控机执行 `sudo nutdash device repackage '设备名' --update-url https://监控机地址:端口`。把 ZIP 拷到对应节点。需要传送时可加 `--push`，它用该条目现有的 SSH 账号、端口和密钥，经 SFTP 把 ZIP 放到 BAT 同级目录，不会解压或安装。监控机须已经信任节点的 SSH 主机密钥，节点须允许 SFTP 且目标目录可写。传送失败时可从 `UPS-Control-data/node-export/` 手动取包。HTTPS 更新包含专用下载凭据，请限制访问。
+2. 在 BAT 所在目录下新建一个仅管理员可写的子目录解压，也可以用其他仅管理员可写的临时目录。在解压目录打开管理员终端，运行 `py -3 manage.py install --adopt-legacy`。安装会读取旧配置中的 BAT 路径，将脚本复制到 `C:\UPS-Node\safe_shutdown.bat`（原脚本为 `.cmd` 时则为 `safe_shutdown.cmd`），并备份再替换该监控机已有的普通公钥授权。脚本由 SYSTEM 在后台从安装目录执行。原脚本依赖桌面、相对路径或同目录文件时，先确认这些依赖可以在新环境正常工作。
+3. 安装成功后，在监控机执行 `sudo nutdash device activate '设备名'`，再执行 `sudo nutdash reload`。`activate` 通过 SSH 检查节点标识及是否读到复制后的脚本，检查通过才在原条目上加入节点标识，原有地址、账号、端口、BAT 路径和启用状态保留。安装更换 SSH 授权以后，原有 SSH 关机方式会失效，安排在市电正常时连续完成安装、切换和重载。原来启用前台运行的设备，确认脚本可在 SYSTEM 后台运行后，安装和切换时各加 `--allow-background`。
+
+已接入受管模式的节点使用受限 SSH 公钥，重新生成包后可手动传送；仅更新执行器时使用签名更新即可。
 
 ## 2.5.0-rc.1 面板访问方式
 

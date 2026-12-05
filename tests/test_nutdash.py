@@ -189,7 +189,7 @@ class NutdashTests(unittest.TestCase):
         node_home = self.root / 'node'
         node_home.mkdir()
         action = node_home / 'actions.py'
-        previous = initial.replace(b"VERSION = '1.1.1'", b"VERSION = '1.1.0'")
+        previous = initial.replace(b"VERSION = '1.1.2'", b"VERSION = '1.1.1'")
         action.write_bytes(previous)
         response = io.BytesIO(envelope)
         with patch.object(manage, 'HOME', node_home), patch.object(manage, 'urlopen', return_value=response):
@@ -211,6 +211,95 @@ class NutdashTests(unittest.TestCase):
             self.assertEqual(authorized.read_text().count(node_cfg['node_id']), 1)
             manage.change_key(node_cfg, False)
             self.assertEqual(authorized.read_bytes(), unrelated)
+
+    @unittest.skipUnless(shutil.which('ssh-keygen'), '需要 OpenSSH 工具')
+    def test_repackage_legacy_windows_keeps_config_until_ssh_activation(self):
+        config = self.root / plan.CONFIG_RELATIVE
+        config.parent.mkdir()
+        device = dict(name='old-pc', ip='192.0.2.20', user='Admin', port=2222,
+                      bat=r'C:\UPS Scripts\shutdown.bat', enabled=False, foreground=True, note='keep')
+        original = json.dumps({'devices': [device]}).encode()
+        config.write_bytes(original)
+        args = nutdash.parser().parse_args(['device', 'repackage', 'old-pc', '--push', '--offline'])
+        real_run = distribution.subprocess.run
+
+        def transfer(command, *pos, **kwargs):
+            if command[0] == 'sftp':
+                self.assertIn('StrictHostKeyChecking=yes', command)
+                self.assertEqual(command[-1], 'Admin@192.0.2.20')
+                self.assertIn(b'"/C:/UPS Scripts/UPS-Node-win-', kwargs['input'])
+                self.assertIn(b'.zip.part"\nrename ', kwargs['input'])
+                return SimpleNamespace(returncode=1, stderr=b'SFTP unavailable')
+            return real_run(command, *pos, **kwargs)
+
+        with patch.object(distribution.shutil, 'which', return_value='/usr/bin/sftp'), patch.object(
+                distribution.subprocess, 'run', side_effect=transfer):
+            with self.assertRaisesRegex(ValueError, 'SFTP unavailable'):
+                nutdash.dispatch(self.root, args)
+        archive, = (self.root / 'node-export').glob('*.zip')
+        settings = distribution.archive_settings(archive)
+        self.assertEqual(settings['legacy_bat'], device['bat'])
+        self.assertEqual(settings['port'], 2222)
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(config.read_bytes(), original)
+        args = nutdash.parser().parse_args(['device', 'activate', 'old-pc'])
+        with self.assertRaisesRegex(ValueError, 'allow-background'):
+            nutdash.dispatch(self.root, args)
+        args.allow_background = True
+        with patch.object(plan, 'check_device', return_value=(1, 'offline')):
+            with self.assertRaisesRegex(ValueError, 'offline'):
+                nutdash.dispatch(self.root, args)
+        self.assertEqual(config.read_bytes(), original)
+        reply = r'1.1.2 C:\UPS-Node\safe_shutdown.bat'
+        with patch.object(plan, 'check_device', return_value=(0, 'NUTDASH_OK ' + settings['node_id'] + ' ' + reply)):
+            self.assertEqual(nutdash.dispatch(self.root, args), 0)
+        self.assertEqual(json.loads(config.read_bytes())['devices'], [dict(device, node_id=settings['node_id'], platform='win')])
+
+        before = config.read_bytes()
+        args = nutdash.parser().parse_args(['device', 'repackage', 'old-pc'])
+        self.assertEqual(nutdash.dispatch(self.root, args), 0)
+        refreshed = distribution.archive_settings(archive)
+        self.assertEqual(refreshed['node_id'], settings['node_id'])
+        self.assertIsNone(refreshed['updates_url'])
+        self.assertNotIn('legacy_bat', refreshed)
+        self.assertEqual(config.read_bytes(), before)
+
+    @unittest.skipUnless(shutil.which('ssh-keygen'), '需要 OpenSSH 工具')
+    def test_legacy_key_adoption_backs_up_and_preserves_other_keys(self):
+        key, _ = distribution.keypair(self.root / 'key', 'legacy-test')
+        authorization = self.root / 'authorized_keys'
+        other = b'# other entries\n'
+        legacy = other + (key + ' legacy\n').encode('ascii')
+        authorization.write_bytes(legacy)
+        settings = {'monitor_key': key, 'node_id': 'a' * 32, 'ssh_source': '192.0.2.1'}
+        with patch.object(manage, 'HOME', self.root), patch.object(manage, 'key_file', return_value=authorization):
+            with self.assertRaisesRegex(ValueError, '无法自动迁移'):
+                manage.change_key(settings, True)
+            self.assertEqual(authorization.read_bytes(), legacy)
+            manage.change_key(settings, True, adopt_legacy=True)
+            self.assertEqual((self.root / 'authorized_keys.before-nutdash').read_bytes(), legacy)
+            self.assertTrue(authorization.read_bytes().startswith(other + b'restrict,command='))
+            manage.change_key(dict(settings, ssh_source=None), True)
+            self.assertIn(b'from="192.0.2.1"', authorization.read_bytes())
+            self.assertEqual(authorization.read_bytes().count(key.encode('ascii')), 1)
+
+    def test_migrated_windows_bat_is_copied_and_executed_without_cmd_wrapper(self):
+        from node import actions
+        original = b'@echo off\r\nrem local script\r\n'
+        source = SimpleNamespace(drive='C:', suffix='.bat', parts=('C:\\', 'old.bat'),
+                                 is_absolute=lambda: True, is_file=lambda: True, read_bytes=lambda: original)
+        cfg = {'legacy_bat': r'C:\old.bat'}
+
+        def local_path(value):
+            return source if value == cfg['legacy_bat'] else Path(value)
+
+        with patch.object(manage, 'HOME', self.root), patch.object(manage, 'Path', side_effect=local_path):
+            manage.adopt_windows_script(cfg)
+            manage.adopt_windows_script(cfg)
+        bat = self.root / 'safe_shutdown.bat'
+        self.assertEqual(bat.read_bytes(), original)
+        with patch.object(actions, 'ROOT', self.root), patch.object(actions, 'os', SimpleNamespace(name='nt')):
+            self.assertEqual(actions.local_command(), (bat, ['cmd.exe', '/d', '/c', str(bat)]))
 
     @unittest.skipUnless(shutil.which('ssh-keygen'), '需要 OpenSSH 工具')
     def test_node_installer_creates_and_preserves_exam_script(self):

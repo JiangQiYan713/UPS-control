@@ -2,7 +2,7 @@
 
 本包仅用于登记的节点。安装时会核对该节点 IP、平台和监控机公钥指纹。需要 Python 3.8+、启用的 OpenSSH Server 和本机管理员权限。监控机和节点的 OpenSSH 客户端工具须支持 `ssh-keygen -Y sign/verify`，以使用自动更新。
 
-- **Windows**：用管理员终端执行 `py -3 manage.py install`。请使用管理员账户的系统级 Python，SYSTEM 必须能运行同一份解释器。节点使用 Windows OpenSSH 默认的管理员密钥文件 `%ProgramData%\ssh\administrators_authorized_keys`。安装后文件在 `C:\UPS-Node`。安装器注册无定时触发器的关机任务，由已授权 SSH 请求启动。
+- **Windows**：从仅管理员可写的解压目录，在管理员终端执行 `py -3 manage.py install`。请使用管理员账户的系统级 Python，SYSTEM 必须能运行同一份解释器。节点使用 Windows OpenSSH 默认的管理员密钥文件 `%ProgramData%\ssh\administrators_authorized_keys`。安装后文件在 `C:\UPS-Node`。安装器注册无定时触发器的关机任务，由已授权 SSH 请求启动。
 - **Linux**：用 `sudo python3 manage.py install`。安装到 `/opt/ups-node`，要求系统的 `/usr/bin/python3` 和 `ip` 命令。当前使用 root 的受限公钥入口，SSH 配置须允许 root 使用公钥登录（例如 `PermitRootLogin prohibit-password`），并读取默认的 `/root/.ssh/authorized_keys`。安装器不更改 sshd 配置。
 - **NAS**：仅支持兼容上述 Linux 约定的 NAS。自定义 SSH 权限、文件系统或开机机制的型号需适配。使用 systemd 时可注册内置自动更新定时器。其他系统可用厂商的任务调度功能，以管理员身份定期执行 `python3 /opt/ups-node/manage.py update confirm`。安装时使用 `--no-autostart` 可跳过自动注册任务。
 
@@ -12,7 +12,9 @@ Linux/NAS 安装时会创建 `/opt/ups-node/safe_shutdown.exam.sh`。它调用�
 
 Linux/NAS 的默认关机脚本是 `/opt/ups-node/safe_shutdown.sh`。HTTPS 管理页可保存其他路径。要允许使用节点工作目录以外的脚本，在节点的 `/opt/ups-node/script-roots.json` 写入批准的目录数组，例如 `["/srv/ups-scripts"]`。节点会在保存及执行时验证路径，不接受符号链接、普通用户可写的路径或 `*.exam.sh`。留空保存可恢复默认路径。
 
-节点可自行配置 `safe_shutdown.sh` 或 `safe_shutdown.cmd`，路径为安装目录。这些脚本以本机管理员权限运行，更新执行器时保留。没有自定义脚本时，节点调用系统关机命令。节点本地执行命令和从监控机执行真实关机前，都应确认服务和数据已准备好。
+节点可在安装目录配置 Linux `safe_shutdown.sh` 或 Windows `safe_shutdown.bat` / `safe_shutdown.cmd`。Windows 同时存在两者时优先使用 `.cmd`。这些脚本以本机管理员权限运行，更新执行器时保留。没有自定义脚本时，节点调用系统关机命令。节点本地执行命令和从监控机执行真实关机前，都应确认服务和数据已准备好。
+
+旧 Windows 节点的迁移包包含原 BAT 路径。用 `py -3 manage.py install --adopt-legacy` 接入，安装器会复制原脚本并只迁移监控机对应的普通公钥条目，原授权文件备份在 `C:\UPS-Node\authorized_keys.before-nutdash`。升级后的脚本从安装目录以 SYSTEM 身份执行。原条目使用桌面前台模式时，核对脚本可以后台运行再给安装命令加 `--allow-background`。安装成功后立刻在监控机执行 `nutdash device activate <设备名>`（原为前台也要加 `--allow-background`），再执行 `nutdash reload` 完成切换。
 
 `manage.py revoke` 仅撤销本包的 SSH 公钥条目。`manage.py autostart enable|disable` 控制定期更新任务。OpenSSH 服务的自启动由操作系统单独管理。Linux/NAS 非 systemd 系统请用厂商的任务调度界面。
 

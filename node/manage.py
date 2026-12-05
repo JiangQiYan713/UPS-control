@@ -89,7 +89,7 @@ def fingerprint(key):
     return 'SHA256:' + base64.b64encode(hashlib.sha256(body).digest()).decode('ascii').rstrip('=')
 
 
-def change_key(cfg, add):
+def change_key(cfg, add, *, adopt_legacy=False):
     key = cfg['monitor_key']
     identity = key_parts(key)
     marker = 'nutdash-node:' + cfg['node_id']
@@ -101,12 +101,25 @@ def change_key(cfg, add):
         return bool(fields and key_id in fields and fields[-1] == end)
     lines = old.splitlines(keepends=True)
     others = [line for line in lines if not managed(line)]
-    if add and any(key_id in line.split() for line in others):
-        raise ValueError('此授权文件已有同一公钥，请先处理原授权后再安装')
+    matches = [line for line in others if not line.lstrip().startswith(b'#') and key_id in line.split()]
+    if add and matches:
+        if not adopt_legacy or len(matches) != 1 or matches[0].split()[:2] != [b'ssh-ed25519', key_id]:
+            raise ValueError('此授权文件已有同一公钥或带选项的授权，无法自动迁移，请由管理员检查原条目')
+        backup = HOME / 'authorized_keys.before-nutdash'
+        if backup.is_symlink() or (backup.exists() and backup.read_bytes() != old):
+            raise ValueError('旧授权备份已存在且内容不同，请先手动检查：' + str(backup))
+        if not backup.exists():
+            atomic(backup, old)
+        others.remove(matches[0])
     if add:
         options = 'restrict,command="{}"'.format(str(HOME / 'dispatch.cmd') if WINDOWS else str(HOME / 'dispatch'))
-        if cfg.get('ssh_source'):
-            options += ',from="{}"'.format(ipaddress.ip_address(cfg['ssh_source']))
+        source = cfg.get('ssh_source')
+        if not source:
+            existing = next((line for line in lines if managed(line)), b'')
+            restricted = re.search(rb',from="([^"\s]+)" ssh-ed25519 ', existing)
+            source = restricted[1].decode('ascii') if restricted else None
+        if source:
+            options += ',from="{}"'.format(ipaddress.ip_address(source))
         retained = b''.join(others)
         if retained and retained[-1:] != b'\n':
             retained += b'\n'
@@ -116,7 +129,12 @@ def change_key(cfg, add):
     if content != old:
         atomic(path, content)
     if WINDOWS and path.exists():
-        run('icacls', str(path), '/inheritance:r', '/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F')
+        try:
+            run('icacls', str(path), '/inheritance:r', '/grant:r', '*S-1-5-18:F', '*S-1-5-32-544:F')
+        except subprocess.CalledProcessError:
+            if content != old:
+                atomic(path, old)
+            raise
 
 
 def script(path, args):
@@ -143,7 +161,24 @@ def require_node_ip(cfg):
         raise ValueError('本机没有该部署包登记的 IP 地址：' + str(expected))
 
 
-def install(enable_updates):
+def adopt_windows_script(cfg):
+    value = cfg['legacy_bat']
+    origin = Path(value)
+    extension = origin.suffix.lower()
+    if (not origin.is_absolute() or not re.fullmatch(r'[A-Za-z]:', origin.drive) or '..' in origin.parts
+            or extension not in ('.bat', '.cmd') or not origin.is_file()):
+        raise ValueError('找不到原配置中的 Windows BAT/CMD：' + value)
+    target = HOME / ('safe_shutdown' + extension)
+    content = origin.read_bytes()
+    for candidate in (HOME / 'safe_shutdown.bat', HOME / 'safe_shutdown.cmd'):
+        if candidate.is_symlink() or (candidate.exists() and (candidate != target or candidate.read_bytes() != content)):
+            raise ValueError('安装目录已有不同的关机脚本，已保留，请由管理员检查：' + str(candidate))
+    if not target.exists():
+        atomic(target, content)
+    print('原脚本已复制到 {}；原文件仍在 {}。'.format(target, origin))
+
+
+def install(enable_updates, *, adopt_legacy=False, allow_background=False):
     cfg = config_at(SOURCE)
     require_node_ip(cfg)
     if fingerprint(cfg['monitor_key']) != cfg['monitor_fingerprint'] or fingerprint(cfg['signing_key']) != cfg['signing_fingerprint']:
@@ -152,12 +187,18 @@ def install(enable_updates):
         raise ValueError('节点安装目录不能是符号链接')
     if (HOME / 'node.json').exists() and config_at(HOME)['node_id'] != cfg['node_id']:
         raise ValueError('此设备已登记其他节点标识，请使用原节点包或由管理员撤销并移走旧安装目录')
+    if bool(cfg.get('legacy_bat')) != adopt_legacy or (adopt_legacy and not WINDOWS):
+        raise ValueError('仅旧 Windows 迁移包须显式使用 install --adopt-legacy')
+    if adopt_legacy and cfg.get('legacy_foreground') and not allow_background:
+        raise ValueError('原 BAT 在桌面前台运行，确认它可用 SYSTEM 后台运行后再加 --allow-background')
     HOME.mkdir(mode=0o700, exist_ok=True)
     if WINDOWS:
         run('icacls', str(HOME), '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
     else:
         HOME.chmod(0o700)
     with lock('install.lock'):
+        if adopt_legacy:
+            adopt_windows_script(cfg)
         for filename in ('node.json', 'manage.py', 'actions.py', 'updates-ca.crt'):
             origin = SOURCE / filename
             target = HOME / filename
@@ -187,9 +228,9 @@ def install(enable_updates):
             run('powershell.exe', '-NoProfile', '-NonInteractive', '-Command', powershell)
         else:
             script(HOME / 'dispatch', str(HOME / 'manage.py') + ' dispatch')
-        change_key(cfg, True)
         if enable_updates and cfg.get('updates_url'):
             autostart(cfg, True)
+        change_key(cfg, True, adopt_legacy=adopt_legacy)
     print('节点已安装在 {}。监控机指纹：{}'.format(HOME, cfg['monitor_fingerprint']))
     return 0
 
@@ -290,12 +331,14 @@ def main():
     cli.add_argument('action', choices=['install', 'revoke', 'autostart', 'exam', 'update', 'dispatch', 'execute'])
     cli.add_argument('option', nargs='?', default='')
     cli.add_argument('--no-autostart', action='store_true', help='安装时暂不注册定时更新任务')
+    cli.add_argument('--adopt-legacy', action='store_true', help='接入旧 Windows BAT 并迁移当前监控机公钥')
+    cli.add_argument('--allow-background', action='store_true', help='允许原前台节点改为 SYSTEM 后台运行')
     args = cli.parse_args()
     admin = ctypes.windll.shell32.IsUserAnAdmin() if WINDOWS else os.geteuid() == 0
     if not admin:
         raise ValueError('请以管理员身份运行')
     if args.action == 'install':
-        return install(not args.no_autostart)
+        return install(not args.no_autostart, adopt_legacy=args.adopt_legacy, allow_background=args.allow_background)
     cfg = config_at(HOME)
     if args.action in ('exam', 'dispatch'):
         command = 'nutdash-check ' + cfg['node_id'] if args.action == 'exam' else os.environ.get('SSH_ORIGINAL_COMMAND', '')

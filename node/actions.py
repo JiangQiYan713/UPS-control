@@ -8,7 +8,7 @@ import stat
 import subprocess
 import sys
 
-VERSION = '1.1.1'
+VERSION = '1.1.2'
 ROOT = Path(__file__).resolve().parent
 
 
@@ -104,6 +104,10 @@ def local_command():
         local = validate_linux_script(configured)
         return local, ['/bin/bash', str(local)]
     local = ROOT / ('safe_shutdown.cmd' if windows else 'safe_shutdown.sh')
+    if windows and not local.exists() and not local.is_symlink():
+        bat = ROOT / 'safe_shutdown.bat'
+        if bat.exists() or bat.is_symlink():
+            local = bat
     if local.is_symlink():
         raise ValueError('safe_shutdown 不得为符号链接')
     if local.is_file():

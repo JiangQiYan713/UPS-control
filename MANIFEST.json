@@ -1,11 +1,11 @@
 {
-  "version": "2.5.0-rc.5",
+  "version": "2.5.0-rc.6",
   "layout": "程序目录 UPS-Control/ + 数据目录 UPS-Control-data/（升级只覆盖程序目录）",
   "files": [
     {
       "path": "README.md",
-      "size": 35478,
-      "sha256": "5fff92307ba1023c5da4439f21ce360e3329004b775ec476a537641d58f4aca2"
+      "size": 37986,
+      "sha256": "110243010ca9f0ac04fc2a7e3cf8300d75db65718c2daca7d29ff4979db442d9"
     },
     {
       "path": "app.py",
@@ -69,18 +69,18 @@
     },
     {
       "path": "node/README.md",
-      "size": 3628,
-      "sha256": "42e035741876752a6d8f7fc8d0f77ffd3f2cc2c15567c45cac42081f6352bc2e"
+      "size": 4341,
+      "sha256": "6da85f1acdf8ed8e0b479020bfb22a2e6063ef862ae4ff33e5f430e9ebd3cfda"
     },
     {
       "path": "node/actions.py",
-      "size": 7189,
-      "sha256": "5e11b5390fc330edd4b00d4668eae6b0aa5b3a84027115cd0629cdda6334a53f"
+      "size": 7365,
+      "sha256": "bfc9a1b5cf03521949ca88bd4e8d8c26b8c842bb472256040f4d8dcded31ca46"
     },
     {
       "path": "node/manage.py",
-      "size": 14257,
-      "sha256": "9a5f57e11ac36bc86b70419a0dd5d28892e12fbea8c48dfab57c28e1e0e9c457"
+      "size": 17030,
+      "sha256": "15de163cc38f38bb3b70de9851b72723c18a5090b1d2a5f8b0ff73073a819074"
     },
     {
       "path": "node/safe_shutdown.exam.sh",
@@ -89,18 +89,18 @@
     },
     {
       "path": "node_distribution.py",
-      "size": 8471,
-      "sha256": "3c8e2a207f90c1c73a719c9b723992c1e0cccdd7eeb4cc4a41c71fba94329c60"
+      "size": 14396,
+      "sha256": "16a3edda9a21231fd08722dc325f6f150f55413fde1b326d7ba4d8ab710043b7"
     },
     {
       "path": "nutdash.py",
-      "size": 12736,
-      "sha256": "c59fde250ebad6511a8321c1d7380cfb48bdc26d404a3f2a959ab4e5b932b85b"
+      "size": 13735,
+      "sha256": "7545acfc61ed3899a8d11e311da3aee6ee0cb16f45540a87337b7390c7062583"
     },
     {
       "path": "plan.py",
-      "size": 18350,
-      "sha256": "e37d9d404158e91a1d9a323181f84f775b1d6a0ead40fd6be8e01441967fd6cf"
+      "size": 18445,
+      "sha256": "08e48b8ca09f723b101f482ab6aefae02801b1bdd30aadad97620839e0c2f42f"
     },
     {
       "path": "restore_legacy.py",
@@ -184,8 +184,8 @@
     },
     {
       "path": "tests/test_nutdash.py",
-      "size": 15836,
-      "sha256": "a9fa7102903be2d8f173bac7de250b0d236f6e76435115324f5f26e9596374e1"
+      "size": 21296,
+      "sha256": "9246c0b949004c5153116aa2a43247d0a304f767732b04674ceb55a4ecc03c31"
     },
     {
       "path": "tests/test_system.py",

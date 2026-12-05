@@ -34,6 +34,9 @@ UPS     ups list | ups scan | ups regist [名称@地址] [--name 名称] [--yes]
         device create <名称> <win/linux/nas> [--ip 地址] [--user 用户]
                       [--port 22] [--update-url 面板基址 | --offline]
                       [--ssh-source 监控机IP]
+        device repackage <名称> [--update-url 面板基址 | --offline]
+                         [--ssh-source 监控机IP] [--push]
+        device activate <名称> [--allow-background]
         device publish
 '''
 
@@ -72,10 +75,17 @@ def parser():
     create.add_argument('--ip')
     create.add_argument('--user')
     create.add_argument('--port', type=int, default=22)
-    enrollment = create.add_mutually_exclusive_group()
-    enrollment.add_argument('--update-url')
-    enrollment.add_argument('--offline', action='store_true')
-    create.add_argument('--ssh-source', help='可选：允许使用本公钥的监控机来源 IP')
+    repackage = device.add_parser('repackage', help='按已有条目重新生成部署包')
+    repackage.add_argument('name')
+    repackage.add_argument('--push', action='store_true', help='用 SFTP 传至旧 Windows 节点 BAT 所在目录')
+    for command in (create, repackage):
+        enrollment = command.add_mutually_exclusive_group()
+        enrollment.add_argument('--update-url')
+        enrollment.add_argument('--offline', action='store_true')
+        command.add_argument('--ssh-source', help='可选：允许使用本公钥的监控机来源 IP')
+    activate = device.add_parser('activate', help='验证已安装的旧 Windows 节点，再原地切换为受管模式')
+    activate.add_argument('name')
+    activate.add_argument('--allow-background', action='store_true', help='允许原前台节点改为 SYSTEM 后台运行')
     return cli
 
 
@@ -176,6 +186,10 @@ def device_command(data, args):
     device = next((d for d in devices if d['name'] == args.name), None)
     if device is None:
         raise ValueError('找不到节点：' + args.name)
+    if args.operation == 'repackage':
+        return node_distribution.repackage(PACKAGE, data, device, args)
+    if args.operation == 'activate':
+        return node_distribution.activate(data, device, args.allow_background)
     if args.operation == 'shutdown':
         return shutdown_devices(data, cfg, [device], args.confirm)
     status = plan.probe(device)

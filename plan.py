@@ -150,12 +150,16 @@ def decode(data):
     return data.decode('utf-8', 'replace')
 
 
-def ssh_command(root, device, remote):
+def ssh_options(root, host_key_policy='accept-new'):
     root = Path(root)
-    return ['ssh', '-i', str(root / KEY_RELATIVE), '-p', str(device['port']),
-            '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', '-o', 'StrictHostKeyChecking=accept-new',
+    return ['-i', str(root / KEY_RELATIVE), '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5',
+            '-o', 'StrictHostKeyChecking=' + host_key_policy,
             '-o', 'UserKnownHostsFile=' + str(root / KNOWN_HOSTS_RELATIVE), '-o', 'ServerAliveInterval=5',
-            '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes',
+            '-o', 'ServerAliveCountMax=2', '-o', 'LogLevel=ERROR', '-o', 'IdentitiesOnly=yes']
+
+
+def ssh_command(root, device, remote):
+    return ['ssh', '-p', str(device['port']), *ssh_options(root),
             '{}@{}'.format(device['user'], device['ip']), remote]
 
 
