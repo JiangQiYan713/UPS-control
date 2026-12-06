@@ -189,7 +189,7 @@ class NutdashTests(unittest.TestCase):
         node_home = self.root / 'node'
         node_home.mkdir()
         action = node_home / 'actions.py'
-        previous = initial.replace(b"VERSION = '1.2.0'", b"VERSION = '1.1.2'")
+        previous = initial.replace(b"VERSION = '1.3.0'", b"VERSION = '1.2.0'")
         action.write_bytes(previous)
         response = io.BytesIO(envelope)
         with patch.object(manage, 'HOME', node_home), patch.object(manage, 'urlopen', return_value=response):
@@ -293,7 +293,7 @@ class NutdashTests(unittest.TestCase):
         def local_path(value):
             return source if value == cfg['legacy_bat'] else Path(value)
 
-        with patch.object(manage, 'HOME', self.root), patch.object(manage, 'Path', side_effect=local_path), patch.object(manage, 'run'):
+        with patch.object(manage, 'HOME', self.root), patch.object(manage, 'Path', side_effect=local_path), patch.object(manage, 'protect_windows_path'):
             manage.adopt_windows_script(cfg)
             manage.adopt_windows_script(cfg)
         bat = self.root / 'safe_shutdown.bat'
@@ -354,7 +354,7 @@ class NutdashTests(unittest.TestCase):
         signing, _ = distribution.keypair(self.root / distribution.SIGNING_KEY, 'test-signer')
         action = self.root / 'actions.py'
         active = (PACKAGE / 'node/actions.py').read_bytes()
-        action.write_bytes(active.replace(b"VERSION = '1.2.0'", b"VERSION = '1.1.2'"))
+        action.write_bytes(active.replace(b"VERSION = '1.3.0'", b"VERSION = '1.2.0'"))
         cfg = {'node_id': 'b' * 32, 'signing_key': signing}
         (self.root / 'node.json').write_text(json.dumps(cfg))
         signed, version, _ = distribution.sign_runner(PACKAGE, self.root)
@@ -387,6 +387,55 @@ class NutdashTests(unittest.TestCase):
             validated.assert_called_with(str(script))
             actions.script_operation('-')
             self.assertEqual(actions.configured_script_path(), '')
+
+    @unittest.skipUnless(shutil.which('ssh-keygen'), '需要 OpenSSH 工具')
+    def test_signed_script_edit_checks_revision_syntax_and_backs_up_exact_bytes(self):
+        from node import actions
+        script = self.root / 'safe_shutdown.sh'
+        previous = b'#!/bin/bash\n# previous\ntrue\n'
+        script.write_bytes(previous)
+        script.chmod(0o750)
+        signing, _ = distribution.keypair(self.root / distribution.SIGNING_KEY, 'script-test')
+        cfg = {'node_id': 'c' * 32, 'signing_key': signing}
+        revision = hashlib.sha256(previous).hexdigest()
+        request = {'node_id': cfg['node_id'], 'path': '', 'revision': revision, 'content': '#!/bin/bash\nfalse\n'}
+
+        def send(message, namespace=distribution.SCRIPT_NAMESPACE):
+            signed, _ = distribution.sign_message(self.root, message, namespace)
+            with patch.object(actions.sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(signed))):
+                return actions.receive_script_edit(cfg, '')
+
+        with patch.object(actions, 'ROOT', self.root), patch.object(manage, 'HOME', self.root), patch.dict(
+                sys.modules, {'manage': manage}), patch.object(actions, 'validate_linux_script', side_effect=Path):
+            with self.assertRaisesRegex(ValueError, '签名无效'):
+                send(request, distribution.NAMESPACE)
+            with self.assertRaisesRegex(ValueError, '目标不匹配'):
+                send(dict(request, node_id='d' * 32))
+            with self.assertRaisesRegex(ValueError, 'Bash 语法'):
+                send(dict(request, content='if then'))
+            self.assertEqual(script.read_bytes(), previous)
+            self.assertFalse(list(self.root.glob('*.bak')))
+            result = send(request)
+            self.assertEqual(Path(result['backup']).read_bytes(), previous)
+            self.assertEqual(script.read_text(), request['content'])
+            self.assertEqual(script.stat().st_mode & 0o777, 0o750)
+            with self.assertRaisesRegex(ValueError, '已在节点上变更'):
+                send(request)
+            self.assertEqual(len(list(self.root.glob('*.bak'))), 1)
+
+    def test_http_update_failure_and_bundle_address_prefer_current_panel(self):
+        from http.client import RemoteDisconnected
+        cfg_folder = self.root / 'config'
+        cfg_folder.mkdir()
+        (cfg_folder / 'run.conf').write_text('HOST=192.0.2.8\nPORT=8765\nTLS=0\n')
+        (cfg_folder / 'web.json').write_text('{"host":"192.0.2.8","port":9443,"mode":"https"}')
+        args = nutdash.parser().parse_args(['device', 'repackage', 'test', '--refresh-update-url'])
+        saved = {'updates_url': 'http://192.0.2.8:8765/node-updates/current.json'}
+        self.assertEqual(distribution.bundle_options(self.root, args, saved),
+                         ('https://192.0.2.8:9443/node-updates/current.json', None, True))
+        with patch.object(manage, 'HOME', self.root), patch.object(manage, 'urlopen', side_effect=RemoteDisconnected()):
+            with self.assertRaisesRegex(ValueError, '请核对 HTTP/HTTPS、地址和端口'):
+                manage.fetch_update(saved)
 
     def test_node_script_rejects_unapproved_directories_and_exam_template(self):
         from node import actions

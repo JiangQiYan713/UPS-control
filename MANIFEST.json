@@ -1,16 +1,16 @@
 {
-  "version": "2.5.0-rc.7",
+  "version": "2.5.0-rc.8",
   "layout": "程序目录 UPS-Control/ + 数据目录 UPS-Control-data/（升级只覆盖程序目录）",
   "files": [
     {
       "path": "README.md",
-      "size": 39042,
-      "sha256": "32b7f88a42def819eec92b8d8da7027b0769e319df3125d0a07d375717ea1157"
+      "size": 40055,
+      "sha256": "8cea8de0e85aa0b3b434746874281ac735c2674fedc9c4c9a9cfd7cb4c6109a8"
     },
     {
       "path": "app.py",
-      "size": 35603,
-      "sha256": "b9bd59f88396e0c8d0d25fee887d8a1eb58e3d88c7bf10962985043d9fe9b18e"
+      "size": 38151,
+      "sha256": "e70eef3d20276825353f707f74b0f71da71de726baf869fc6a2e7cd21edfac7b"
     },
     {
       "path": "autostart.sh",
@@ -25,7 +25,7 @@
     {
       "path": "core.py",
       "size": 53157,
-      "sha256": "aa06b86b4138ed7e58277e1bf99bcb69691f8ba44314bbdbedce8d485920a8f9"
+      "sha256": "2d47940f9006af5796211af2300be56b1b3e3dabe98efd52b35ab7ee0e429980"
     },
     {
       "path": "docs/VALIDATION.md",
@@ -69,18 +69,18 @@
     },
     {
       "path": "node/README.md",
-      "size": 5037,
-      "sha256": "4a0e51443b9c47d5bdb5e885a88e9425f85807dec92a1344e559cda2b34cf7ea"
+      "size": 5511,
+      "sha256": "9fc3cd21c3ab87305357fd76ffbb1234694c225bedbc6dcbaf4b64717d1874c2"
     },
     {
       "path": "node/actions.py",
-      "size": 11949,
-      "sha256": "77d884f868213c34001012c3a2bc9a23046c6ec298d63173f59e4c20f2bd4c3a"
+      "size": 18722,
+      "sha256": "98f319a28f097111c6ba514f6e3e5f834ed47f9eb0817dfd8e9b12d9835f41b5"
     },
     {
       "path": "node/manage.py",
-      "size": 15913,
-      "sha256": "25706ddd532285c77b8955e22fe0fafb720316446a651ac583102d1f0a71871d"
+      "size": 17689,
+      "sha256": "21b61f60d128d6c06d056848e7f0a34effbc64e43bbb99b978b9c03cb0d994be"
     },
     {
       "path": "node/safe_shutdown.exam.sh",
@@ -89,18 +89,18 @@
     },
     {
       "path": "node_distribution.py",
-      "size": 14531,
-      "sha256": "06b205e3f3b164c195e2ab3f2dc0e570743e2f55bf8245feb468fd3c1c1166a9"
+      "size": 15730,
+      "sha256": "39ffb6f8a8fece34382ca356cc83d97e9fd4cd24a0157dd503f3be2b64867c50"
     },
     {
       "path": "nutdash.py",
-      "size": 13603,
-      "sha256": "575738a270318e83a6e6dcff15c3c95cc04d59b29d79722d88798261155fc7fc"
+      "size": 13780,
+      "sha256": "9220d0d89a2d4f0151a75c8c89ef3744abd969e78cbbace531812f46c006c80b"
     },
     {
       "path": "plan.py",
-      "size": 20116,
-      "sha256": "51ac4b6912f6ae228c5cd9722cdc8d6e29d01edbe3708d6db5bc434551037865"
+      "size": 21191,
+      "sha256": "5585115c8c698f70ff2586dd68e6a5d0e0798266c4ffa30e62d3991e46ae9499"
     },
     {
       "path": "restore_legacy.py",
@@ -184,13 +184,13 @@
     },
     {
       "path": "tests/test_nutdash.py",
-      "size": 24171,
-      "sha256": "54c3526dfef62c4b0d3c051868a5aafc62cbae8e70b6e40fbbb6409e4bc9e34b"
+      "size": 27318,
+      "sha256": "441efb74d780580714dba0d8bc0df062e7c0f11942275c0dfb6f818d4a6b06d2"
     },
     {
       "path": "tests/test_system.py",
-      "size": 54866,
-      "sha256": "12662bedf700be133af1591ab0329b24e31e7566565c8ff0cee70c4e4bdcef3a"
+      "size": 56537,
+      "sha256": "590111122df4c45432028c19118fe168c45ca71dd1b65d809154569abd82c34e"
     },
     {
       "path": "uninstall.sh",
@@ -214,18 +214,18 @@
     },
     {
       "path": "web/app.js",
-      "size": 27439,
-      "sha256": "fb76a6f65885ba3059c85768d10c107a58c5398a23ab312dadb5e7b15c521430"
+      "size": 33584,
+      "sha256": "d17de6832575f45802c7db525417eca23bc110532e8ba22ca7e8522b3a41c8ab"
     },
     {
       "path": "web/index.html",
-      "size": 10069,
-      "sha256": "d5c076daf4e53f48a227aea6ee07b5e0e27b8ea62de92e4c67cf20e12e27b1ea"
+      "size": 11020,
+      "sha256": "fa1bf257bc0d435543a1a62371396b12581eff0e13db1780017e192bd150d1fe"
     },
     {
       "path": "web/style.css",
-      "size": 25804,
-      "sha256": "be6832e8d6e884bb8c55759d479b333ccd45007c6e42a488c943913a3b52e4e9"
+      "size": 27162,
+      "sha256": "977742078cb212578dd468101ed4f8f6519d112da6a017e374bb3f1d7c322c0c"
     },
     {
       "path": "web/theme.js",

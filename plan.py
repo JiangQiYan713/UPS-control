@@ -255,7 +255,11 @@ def send_node_update(root, device, payload):
     for line in text.splitlines():
         match = re.fullmatch(r'NUTDASH_UPDATE (\d+\.\d+\.\d+) (updated|current)', line)
         if rc == 0 and match:
-            return {'version': match[1], 'updated': match[2] == 'updated'}
+            result = {'version': match[1], 'updated': match[2] == 'updated'}
+            if device.get('platform') == 'win' and tuple(map(int, match[1].split('.'))) >= (1, 3, 0):
+                status, reply = run_remote(root, device, 'nutdash-repair-acl ' + device['node_id'], 55)
+                result['acl'] = '已修复 Windows 安装目录及默认 BAT/CMD 权限' if status == 0 and 'NUTDASH_ACL_OK' in reply.splitlines() else ('Windows 权限修复未完成：' + (reply or '节点无应答'))
+            return result
     if '请求与此节点的授权或标识不匹配' in text:
         raise ValueError('节点执行器暂不支持网页推送。请先通过签名更新源升级一次，或用新部署包重装执行器')
     raise ValueError('无法确认节点已更新：' + (text or 'SSH 无应答或超时，请重新检查节点版本'))
@@ -280,7 +284,7 @@ def script_request_error(root, device, code, text):
     return text
 
 
-def device_script_path(root, device, path=None, *, operation='set'):
+def device_script_path(root, device, path=None, *, operation='set', payload=None):
     if path is None:
         command = 'nutdash-script-get ' + device['node_id']
     else:
@@ -289,8 +293,14 @@ def device_script_path(root, device, path=None, *, operation='set'):
             raise ValueError('脚本路径格式无效')
         encoded = base64.urlsafe_b64encode(path.encode('utf-8')).decode('ascii') if path else '-'
         command = 'nutdash-script-{} {} {}'.format(operation, device['node_id'], encoded)
-    rc, text = run_remote(root, device, command, 15, output_limit=60000 if operation == 'preview' else 2048)
+    limit = {'preview': 60000, 'read': 400000}.get(operation, 4096)
+    options = {'output_limit': limit}
+    if payload is not None:
+        options['payload'] = payload
+    rc, text = run_remote(root, device, command, 45 if operation == 'write' else 20, **options)
     if rc != 0:
+        if operation in ('read', 'write') and ('请求与此节点的授权或标识不匹配' in text or not text):
+            raise ValueError('网页脚本编辑需要节点执行器 1.3.0，请先推送签名更新或安装新版节点包')
         raise ValueError(script_request_error(root, device, rc, text))
     prefix = 'NUTDASH_SCRIPT '
     for line in text.splitlines():
@@ -303,6 +313,10 @@ def device_script_path(root, device, path=None, *, operation='set'):
                 keys.append('tested')
             if operation == 'preview':
                 keys.append('preview')
+            elif operation == 'read':
+                keys += ['tested', 'content', 'encoding', 'revision']
+            elif operation == 'write':
+                keys += ['backup', 'saved', 'revision']
             if all(isinstance(reply.get(key), str) for key in keys):
                 result = {key: reply[key] for key in keys}
                 if operation == 'preview':

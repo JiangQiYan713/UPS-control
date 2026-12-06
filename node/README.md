@@ -1,5 +1,7 @@
 # UPS Control 节点部署包
 
+执行器 `1.3.0` 支持从 HTTPS 管理页编辑已存在的关机脚本。节点签名验证通过后检查原文件的版本，SH 通过 Bash 语法检查才会保存。节点在脚本同目录保留原始内容的 `.bak` 文件，再原子替换脚本。编辑区可打开至多 64 KiB 的文本脚本，Windows 会沿用旧脚本的编码和换行。安装时会为新节点准备默认脚本，Windows 还会设定安装目录及默认 BAT/CMD 的所有者和 ACL。
+
 本包仅用于登记的节点。安装时会核对该节点 IP、平台和监控机公钥指纹。需要 Python 3.8+、启用的 OpenSSH Server 和本机管理员权限。监控机和节点的 OpenSSH 客户端工具须支持 `ssh-keygen -Y sign/verify`，以使用自动更新。
 
 - **Windows**：从仅管理员可写的解压目录，在管理员终端执行 `py -3 manage.py install`。请使用管理员账户的系统级 Python，SYSTEM 必须能运行同一份解释器。节点使用 Windows OpenSSH 默认的管理员密钥文件 `%ProgramData%\ssh\administrators_authorized_keys`。安装后文件在 `C:\UPS-Node`。安装器注册无定时触发器的关机任务，由已授权 SSH 请求启动。

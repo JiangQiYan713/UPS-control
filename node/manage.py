@@ -4,6 +4,7 @@ import argparse
 import base64
 from contextlib import contextmanager
 import ctypes
+from http.client import RemoteDisconnected
 import ipaddress
 import json
 import os
@@ -15,11 +16,12 @@ import subprocess
 import sys
 import tempfile
 from urllib.request import Request, HTTPRedirectHandler, HTTPSHandler, build_opener, urlopen
+from urllib.error import HTTPError, URLError
 
 if __package__:
-    from .actions import UPDATE_LIMIT, runner_version, verified_runner
+    from .actions import UPDATE_LIMIT, protect_windows_path, repair_windows_defaults, runner_version, verified_runner
 else:
-    from actions import UPDATE_LIMIT, runner_version, verified_runner
+    from actions import UPDATE_LIMIT, protect_windows_path, repair_windows_defaults, runner_version, verified_runner
 
 WINDOWS = os.name == 'nt'
 HOME = Path(os.environ.get('SystemDrive', 'C:') + '/UPS-Node' if WINDOWS else '/opt/ups-node')
@@ -177,7 +179,7 @@ def adopt_windows_script(cfg):
             raise ValueError('安装目录已有不同的关机脚本，已保留，请由管理员检查：' + str(candidate))
     if not target.exists():
         atomic(target, content)
-    run('icacls', str(target), '/setowner', '*S-1-5-32-544')
+    protect_windows_path(target)
     print('原脚本已复制到 {}；原文件仍在 {}。'.format(target, origin))
 
 
@@ -194,15 +196,24 @@ def install(enable_updates, *, adopt_legacy=False, allow_background=False):
         raise ValueError('仅旧 Windows 迁移包须显式使用 install --adopt-legacy')
     if adopt_legacy and cfg.get('legacy_foreground') and not allow_background:
         raise ValueError('原 BAT 在桌面前台运行，确认它可用 SYSTEM 后台运行后再加 --allow-background')
+    first_install = not (HOME / 'node.json').exists()
     HOME.mkdir(mode=0o700, exist_ok=True)
     if WINDOWS:
-        run('icacls', str(HOME), '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
-        run('icacls', str(HOME), '/setowner', '*S-1-5-32-544')
+        repair_windows_defaults(HOME)
     else:
         HOME.chmod(0o700)
     with lock('install.lock'):
         if adopt_legacy:
             adopt_windows_script(cfg)
+        if first_install:
+            initial = HOME / ('safe_shutdown.bat' if WINDOWS else 'safe_shutdown.sh')
+            alternative = HOME / 'safe_shutdown.cmd'
+            if not (initial.exists() or initial.is_symlink() or (WINDOWS and (alternative.exists() or alternative.is_symlink()))):
+                template = (b'@echo off\r\nrem UPS Control default shutdown\r\n"%SystemRoot%\\System32\\shutdown.exe" /s /t 0\r\n'
+                            if WINDOWS else b'#!/bin/bash\n# UPS Control default shutdown\nexec /sbin/shutdown -h now\n')
+                atomic(initial, template, 0o700)
+                if WINDOWS:
+                    protect_windows_path(initial)
         for filename in ('node.json', 'manage.py', 'actions.py', 'updates-ca.crt'):
             origin = SOURCE / filename
             target = HOME / filename
@@ -274,7 +285,7 @@ class NoUpdateRedirect(HTTPRedirectHandler):
         return None
 
 
-def update(cfg, apply):
+def fetch_update(cfg):
     url = cfg.get('updates_url')
     if not url:
         raise ValueError('节点包未配置更新地址')
@@ -282,17 +293,30 @@ def update(cfg, apply):
     certificate = HOME / 'updates-ca.crt'
     if certificate.is_file():
         context.load_verify_locations(cafile=str(certificate))
-    if url.startswith('https://'):
-        token = cfg.get('updates_token')
-        if not token:
-            raise ValueError('HTTPS 更新缺少节点下载凭据')
-        request = Request(url, headers={'Authorization': 'Bearer ' + token})
-        opener = build_opener(NoUpdateRedirect(), HTTPSHandler(context=context))
-        response = opener.open(request, timeout=15)
-    else:
-        response = urlopen(url, timeout=15, context=context)
-    with response:
-        envelope = response.read(UPDATE_LIMIT + 1)
+    try:
+        if url.startswith('https://'):
+            token = cfg.get('updates_token')
+            if not token:
+                raise ValueError('HTTPS 更新缺少节点下载凭据，请从监控机重新生成部署包')
+            request = Request(url, headers={'Authorization': 'Bearer ' + token})
+            opener = build_opener(NoUpdateRedirect(), HTTPSHandler(context=context))
+            response = opener.open(request, timeout=15)
+        else:
+            response = urlopen(url, timeout=15, context=context)
+        with response:
+            return response.read(UPDATE_LIMIT + 1)
+    except HTTPError as exc:
+        hint = {401: '更新凭据无效，请重新生成部署包', 404: '请核对面板端口，并在监控机发布节点版本'}.get(exc.code, '请核对监控机面板地址')
+        raise ValueError('更新源返回 HTTP {}。{}'.format(exc.code, hint)) from None
+    except (OSError, URLError, RemoteDisconnected) as exc:
+        reason = exc.reason if isinstance(exc, URLError) else exc
+        if isinstance(reason, ssl.SSLCertVerificationError):
+            raise ValueError('节点无法验证面板证书，请使用证书所匹配的面板地址并重新生成部署包') from None
+        raise ValueError('更新源未返回有效响应。请核对 HTTP/HTTPS、地址和端口，或使用网页签名推送') from None
+
+
+def update(cfg, apply):
+    envelope = fetch_update(cfg)
     target = HOME / 'actions.py'
     payload, new = verified_runner(cfg, envelope)
     with lock('update.lock'):
@@ -301,6 +325,9 @@ def update(cfg, apply):
         if new > current and apply:
             atomic(target, payload)
             print('节点执行器已更新，下次请求使用新版。')
+        if WINDOWS and apply:
+            with lock('shutdown.lock'):
+                repair_windows_defaults(HOME)
     return 0
 
 

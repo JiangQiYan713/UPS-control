@@ -82,6 +82,8 @@ def parser():
         enrollment = command.add_mutually_exclusive_group()
         enrollment.add_argument('--update-url')
         enrollment.add_argument('--offline', action='store_true')
+        if command is repackage:
+            enrollment.add_argument('--refresh-update-url', action='store_true', help='按监控机当前网页配置重新生成更新地址')
         command.add_argument('--ssh-source', help='可选：允许使用本公钥的监控机来源 IP')
     activate = device.add_parser('activate', help='验证已安装的旧 Windows 节点，再原地切换为受管模式')
     activate.add_argument('name')

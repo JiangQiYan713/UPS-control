@@ -630,6 +630,27 @@ class TestSystem(unittest.TestCase):
                     self.assertEqual(push.call_args.args[1]['node_id'], 'b' * 32)
                     self.assertEqual(push.call_args.args[2], b'signed-fixture')
                     self.assertEqual((self.root / UPDATE_FILE).read_bytes(), b'{"signed":"fixture"}')
+                edit = {'device': 'win-node', 'path': win_script, 'operation': 'write',
+                        'revision': 'a' * 64, 'content': '@echo off\r\nrem test\r\n'}
+                feedback = {'backup': 'old.bak', 'revision': 'b' * 64, 'saved': win_script}
+                with patch('app.sign_message', return_value=(b'signed-edit', 'thumbprint')) as sign, patch(
+                        'app.planlib.device_script_path', return_value=feedback) as remote:
+                    client.request('POST', endpoint, json.dumps(edit), {**headers, **action})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(json.loads(response.read()), feedback)
+                    self.assertEqual(sign.call_args.args[1]['node_id'], 'b' * 32)
+                    self.assertEqual(remote.call_args.kwargs['payload'], b'signed-edit')
+                    self.assertEqual(remote.call_args.kwargs['operation'], 'write')
+                with patch('app.build_bundle') as build:
+                    bundle = self.root / 'generated-test.zip'
+                    bundle.write_bytes(b'zip fixture')
+                    build.return_value = bundle, 'https://localhost'
+                    client.request('POST', '/api/device-bundle', json.dumps({'device': 'win-node'}), {**headers, **action})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 200)
+                    self.assertEqual(response.read(), b'zip fixture')
+                    self.assertEqual(build.call_args.args[3].update_url, 'https://localhost:' + str(server.server_port))
                 for method, url, code in (('GET', '/', 200), ('GET', '/api/settings', 200),
                                           ('POST', '/api/settings', 405)):
                     client.request(method, url, headers=headers)

@@ -20,6 +20,7 @@ UPDATE_FILE = Path('node-updates/current.json')
 UPDATE_TOKEN = Path('node-updates/access-token')
 SIGNING_KEY = Path('shutdown/node-update-signing')
 NAMESPACE = 'nutdash-node-v1'
+SCRIPT_NAMESPACE = 'nutdash-node-script-v1'
 
 
 def keypair(path, label):
@@ -66,19 +67,24 @@ def update_token(data):
     return path.read_text(encoding='ascii')
 
 
+def sign_message(data, message, namespace):
+    key = data / SIGNING_KEY
+    _, finger = keypair(key, 'nutdash-node-updates')
+    content = json.dumps(message).encode('ascii')
+    signature = subprocess.check_output(['ssh-keygen', '-Y', 'sign', '-f', str(key), '-n', namespace],
+                                        input=content, stderr=subprocess.DEVNULL, timeout=10)
+    envelope = json.dumps({'signed': base64.b64encode(content).decode('ascii'), 'signature': signature.decode('ascii')})
+    return envelope.encode('ascii'), finger
+
+
 def sign_runner(package, data):
     payload = (package / 'node/actions.py').read_bytes()
     match = re.search(rb"^VERSION = '([0-9]+\.[0-9]+\.[0-9]+)'$", payload, re.MULTILINE)
     if not match:
         raise ValueError('节点执行器没有合法版本号')
-    key = data / SIGNING_KEY
-    _, finger = keypair(key, 'nutdash-node-updates')
     version = match[1].decode('ascii')
-    message = json.dumps({'version': version, 'runner': base64.b64encode(payload).decode('ascii')}).encode('ascii')
-    signature = subprocess.check_output(['ssh-keygen', '-Y', 'sign', '-f', str(key), '-n', NAMESPACE],
-                                        input=message, stderr=subprocess.DEVNULL)
-    envelope = json.dumps({'signed': base64.b64encode(message).decode('ascii'), 'signature': signature.decode('ascii')})
-    return envelope.encode('ascii'), version, finger
+    envelope, finger = sign_message(data, {'version': version, 'runner': base64.b64encode(payload).decode('ascii')}, NAMESPACE)
+    return envelope, version, finger
 
 
 def publish(package, data):
@@ -91,16 +97,23 @@ def publish(package, data):
 
 def default_update_url(data):
     config = data / 'config/run.conf'
-    if not config.is_file():
-        return None
-    settings = dict(line.split('=', 1) for line in config.read_text().splitlines() if '=' in line)
-    host = settings.get('HOST', '')
+    settings = dict(line.split('=', 1) for line in config.read_text().splitlines() if '=' in line) if config.is_file() else {}
+    web_config = config.with_name('web.json')
+    if web_config.is_file():
+        web = json.loads(web_config.read_text(encoding='utf-8'))
+        if not isinstance(web, dict) or web.get('mode') not in ('http', 'https'):
+            raise ValueError('监控机 config/web.json 无效，请先检查面板配置')
+        scheme, host, port = web['mode'], web.get('host', ''), str(web.get('port', ''))
+    else:
+        scheme = 'https' if settings.get('TLS') == '1' else 'http'
+        host, port = settings.get('HOST', ''), settings.get('PORT', '')
+    if not isinstance(host, str):
+        raise ValueError('监控机面板 host 无效')
     if not re.fullmatch(r'[A-Za-z0-9._-]+', host) or host in ('localhost', '0.0.0.0') or host.startswith('127.'):
         return None
-    port = settings.get('PORT', '')
-    if not port.isdigit():
+    if not port.isdigit() or not 1 <= int(port) <= 65535:
         return None
-    return '{}://{}:{}'.format('https' if settings.get('TLS') == '1' else 'http', host, port)
+    return '{}://{}:{}'.format(scheme, host, port)
 
 
 def archive_path(data, node):
@@ -123,7 +136,7 @@ def bundle_options(data, args, prior):
         base = ''
     elif args.update_url:
         base = args.update_url.rstrip('/')
-    elif 'updates_url' in prior:
+    elif 'updates_url' in prior and not prior.get('updates_auto') and not getattr(args, 'refresh_update_url', False):
         base = (prior['updates_url'] or '')[:-len(endpoint)]
     else:
         base = default_update_url(data) or ''
@@ -132,16 +145,20 @@ def bundle_options(data, args, prior):
         if parsed.scheme not in ('http', 'https') or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path:
             raise ValueError('--update-url 必须是节点可达的面板基址，例如 https://ups.example.org:8765')
     ssh_source = str(ipaddress.ip_address(args.ssh_source)) if args.ssh_source else prior.get('ssh_source')
-    return (base + endpoint if base else None), ssh_source
+    auto = not args.offline and not args.update_url and (getattr(args, 'refresh_update_url', False)
+            or prior.get('updates_auto', 'updates_url' not in prior))
+    if getattr(args, 'refresh_update_url', False) and not base:
+        raise ValueError('面板使用通配或本机监听地址，请用 --update-url 提供节点可访问的地址')
+    return (base + endpoint if base else None), ssh_source, auto
 
 
 def build_bundle(package, data, node, args, *, legacy=None):
     output = archive_path(data, node)
-    source, ssh_source = bundle_options(data, args, archive_settings(output))
+    source, ssh_source, auto = bundle_options(data, args, archive_settings(output))
     public, fingerprint = keypair(data / plan.KEY_RELATIVE, 'ups-control')
     signing_pub, signing_fingerprint = keypair(data / SIGNING_KEY, 'nutdash-node-updates')
     bundle_cfg = dict(node, monitor_key=public, monitor_fingerprint=fingerprint, signing_key=signing_pub,
-                      signing_fingerprint=signing_fingerprint, updates_url=source, ssh_source=ssh_source)
+                      signing_fingerprint=signing_fingerprint, updates_url=source, updates_auto=auto, ssh_source=ssh_source)
     if legacy is not None:
         bundle_cfg.update(legacy_bat=legacy['bat'], legacy_foreground=legacy['foreground'])
     if source and source.startswith('https://'):

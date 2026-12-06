@@ -2,6 +2,8 @@
 import ast
 import base64
 import binascii
+from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,11 +12,14 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
-VERSION = '1.2.0'
+VERSION = '1.3.0'
 ROOT = Path(__file__).resolve().parent
 UPDATE_LIMIT = 1024 * 1024
 UPDATE_NAMESPACE = 'nutdash-node-v1'
+SCRIPT_NAMESPACE = 'nutdash-node-script-v1'
+SCRIPT_LIMIT = 64 * 1024
 
 
 def runner_version(data):
@@ -27,7 +32,7 @@ def runner_version(data):
     raise ValueError('节点执行器版本无效')
 
 
-def verified_runner(cfg, envelope):
+def verified_message(cfg, envelope, namespace):
     if len(envelope) > UPDATE_LIMIT:
         raise ValueError('节点更新包超过大小限制')
     document = json.loads(envelope)
@@ -39,9 +44,13 @@ def verified_runner(cfg, envelope):
         signature = base / 'signature'
         signature.write_text(document['signature'], encoding='ascii')
         subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(allowed), '-I', 'ups-monitor',
-                        '-n', UPDATE_NAMESPACE, '-s', str(signature)], input=message, capture_output=True,
+                        '-n', namespace, '-s', str(signature)], input=message, capture_output=True,
                        check=True, timeout=10)
-    metadata = json.loads(message)
+    return json.loads(message)
+
+
+def verified_runner(cfg, envelope):
+    metadata = verified_message(cfg, envelope, UPDATE_NAMESPACE)
     payload = base64.b64decode(metadata['runner'], validate=True)
     version = runner_version(payload)
     if '.'.join(map(str, version)) != metadata['version']:
@@ -134,9 +143,8 @@ def validate_windows_script(value):
         raise ValueError('请选择节点安装目录内的 BAT/CMD 绝对路径，文件名不得包含批处理控制字符')
     if not path.is_file():
         raise ValueError('受控节点上的 BAT/CMD 不存在：' + value)
-    for item in (ROOT, path):
-        if item.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            raise ValueError('安装目录及脚本必须为实际路径，不能使用链接或重解析点')
+    windows_item(ROOT, directory=True)
+    windows_item(path)
     # A SYSTEM task may only run a custom script that ordinary accounts cannot replace or edit.
     acl_check = (
         "$ErrorActionPreference='Stop'; $trusted=@('S-1-5-18','S-1-5-32-544'); "
@@ -155,6 +163,115 @@ def validate_windows_script(value):
     return path
 
 
+def windows_item(path, *, directory=False):
+    info = path.lstat()
+    kind = stat.S_ISDIR if directory else stat.S_ISREG
+    if (info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT or not kind(info.st_mode)
+            or not directory and info.st_nlink != 1):
+        raise ValueError('安装目录及脚本必须为实际路径，不能使用链接或重解析点：' + str(path))
+
+
+def protect_windows_path(path, *, directory=False):
+    windows_item(path, directory=directory)
+    acl_command = (
+        "$ErrorActionPreference='Stop'; $path=$env:UPS_ACL_PATH; "
+        "$admins=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'); "
+        "$system=[Security.Principal.SecurityIdentifier]::new('S-1-5-18'); "
+        "if ($env:UPS_ACL_DIRECTORY -eq '1') { "
+        "$acl=[Security.AccessControl.DirectorySecurity]::new(); $inherit='ContainerInherit,ObjectInherit' "
+        "} else { $acl=[Security.AccessControl.FileSecurity]::new(); $inherit='None' }; "
+        "$acl.SetAccessRuleProtection($true,$false); $acl.SetOwner($admins); "
+        "foreach($sid in @($admins,$system)){ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new("
+        "$sid,'FullControl',$inherit,'None','Allow')) }; Set-Acl -LiteralPath $path -AclObject $acl"
+    )
+    proc = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', acl_command],
+                          env=dict(os.environ, UPS_ACL_PATH=str(path), UPS_ACL_DIRECTORY=str(int(directory))),
+                          capture_output=True, timeout=12)
+    if proc.returncode:
+        raise ValueError('无法修复 Windows 所有者或 ACL，请使用管理员身份检查：' + str(path))
+
+
+def repair_windows_defaults(root):
+    paths = [root / name for name in ('safe_shutdown.bat', 'safe_shutdown.cmd')]
+    present = [path for path in paths if path.exists() or path.is_symlink()]
+    for path in present:
+        windows_item(path)
+    protect_windows_path(root, directory=True)
+    for path in present:
+        protect_windows_path(path)
+
+
+def read_editable_script(script, windows):
+    with script.open('rb') as source:
+        content = source.read(SCRIPT_LIMIT + 1)
+    if len(content) > SCRIPT_LIMIT or b'\0' in content:
+        raise ValueError('网页编辑仅支持不超过 64 KiB 的文本脚本')
+    try:
+        encoding = 'utf-8-sig' if content.startswith(b'\xef\xbb\xbf') else 'utf-8'
+        text = content.decode(encoding)
+    except UnicodeDecodeError:
+        if not windows:
+            raise ValueError('SH 脚本请先在节点上转换为 UTF-8') from None
+        encoding = 'mbcs'
+        text = content.decode(encoding)
+    return content, text, encoding
+
+
+def write_script(script, revision, text, windows):
+    from manage import atomic, lock
+    with lock('shutdown.lock'):
+        script = (validate_windows_script if windows else validate_linux_script)(str(script))
+        previous, _, encoding = read_editable_script(script, windows)
+        active = hashlib.sha256(previous).hexdigest()
+        if revision != active:
+            raise ValueError('脚本已在节点上变更，请重新打开后再保存')
+        newline = '\r\n' if windows and b'\r\n' in previous else '\n'
+        content = text.replace('\r\n', '\n').replace('\r', '\n').replace('\n', newline).encode(encoding)
+        if len(content) > SCRIPT_LIMIT or b'\0' in content:
+            raise ValueError('网页编辑仅支持不超过 64 KiB 的文本脚本')
+        if content == previous:
+            return {'revision': active, 'backup': '', 'saved': str(script)}
+        mode = stat.S_IMODE(script.stat().st_mode) & 0o777
+        with tempfile.NamedTemporaryFile(dir=str(script.parent), delete=False) as stream:
+            pending = Path(stream.name)
+            try:
+                stream.write(content)
+                stream.flush()
+                os.fsync(stream.fileno())
+                stream.close()
+                if windows:
+                    protect_windows_path(pending)
+                else:
+                    pending.chmod(mode)
+                    check = subprocess.run(['/bin/bash', '-n', str(pending)], capture_output=True, timeout=6)
+                    if check.returncode:
+                        raise ValueError('Bash 语法检查失败：' + check.stderr.decode('utf-8', errors='replace')[-750:])
+                if read_editable_script(script, windows)[0] != previous:
+                    raise ValueError('脚本已在节点上变更，请重新打开后再保存')
+                stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+                backup = script.with_name('{}.{}.{}.bak'.format(script.name[:45], stamp, uuid.uuid4().hex[:12]))
+                atomic(backup, previous)
+                if windows:
+                    protect_windows_path(backup)
+                os.replace(pending, script)
+            finally:
+                pending.unlink(missing_ok=True)
+    return {'revision': hashlib.sha256(content).hexdigest(), 'backup': str(backup), 'saved': str(script)}
+
+
+def receive_script_edit(cfg, value):
+    try:
+        request = verified_message(cfg, sys.stdin.buffer.read(UPDATE_LIMIT + 1), SCRIPT_NAMESPACE)
+        if (request['node_id'] != cfg['node_id'] or request['path'] != value
+                or not re.fullmatch(r'[a-f0-9]{64}', request['revision']) or not isinstance(request['content'], str)):
+            raise ValueError('更新目标不匹配')
+    except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        raise ValueError('脚本更新签名无效或目标不匹配') from exc
+    windows = os.name == 'nt'
+    script = value or str(default_script(windows))
+    return write_script(script, request['revision'], request['content'], windows)
+
+
 def default_script(windows):
     if not windows:
         return ROOT / 'safe_shutdown.sh'
@@ -163,7 +280,7 @@ def default_script(windows):
     return cmd if cmd.exists() or cmd.is_symlink() else bat
 
 
-def script_operation(encoded=None, operation='set'):
+def script_operation(encoded=None, operation='set', cfg=None):
     windows = os.name == 'nt'
     default = default_script(windows)
     validate = validate_windows_script if windows else check_script
@@ -176,9 +293,15 @@ def script_operation(encoded=None, operation='set'):
                 if value:
                     validate(value)
                 atomic(ROOT / 'script-path.json', json.dumps({'path': value}).encode('utf-8'))
+        elif operation == 'write':
+            details = receive_script_edit(cfg, value)
         else:
-            script = validate(str(value or default))
+            inspect_path = validate_linux_script if operation == 'read' and not windows else validate
+            script = inspect_path(str(value or default))
             details['tested'] = str(script)
+            if operation == 'read':
+                content, text, encoding = read_editable_script(script, windows)
+                details.update(content=text, encoding=encoding, revision=hashlib.sha256(content).hexdigest())
             if operation == 'preview':
                 with script.open('rb') as source:
                     content = source.read(8193)
@@ -227,10 +350,19 @@ def main():
         return receive_update(config)
     if command == 'nutdash-script-get ' + config['node_id']:
         return script_operation()
-    for operation in ('set', 'test', 'preview'):
+    if windows and command == 'nutdash-repair-acl ' + config['node_id']:
+        from manage import lock
+        expected_root = Path(os.environ.get('SystemDrive', 'C:') + '/UPS-Node')
+        if ROOT != expected_root:
+            raise ValueError('Windows 自动权限修复仅适用于系统盘上的 UPS-Node 安装目录')
+        with lock('shutdown.lock'):
+            repair_windows_defaults(expected_root)
+        print('NUTDASH_ACL_OK')
+        return 0
+    for operation in ('set', 'test', 'preview', 'read', 'write'):
         prefix = 'nutdash-script-{} {} '.format(operation, config['node_id'])
         if command.startswith(prefix) and len(command) <= len(prefix) + 320:
-            return script_operation(command[len(prefix):], operation)
+            return script_operation(command[len(prefix):], operation, config)
     local, binary = local_command()
     if command == 'nutdash-check ' + config['node_id']:
         if local.exists() and not windows:

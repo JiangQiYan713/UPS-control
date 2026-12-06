@@ -113,6 +113,7 @@
 <div class="toolbar">
 <button id="device-check" type="button" disabled>检查连接</button>
 <button id="device-update" type="button" disabled>推送签名更新</button>
+<button id="device-bundle" type="button" disabled>下载节点部署包</button>
 </div>
 <p id="device-management-result" role="status" aria-live="polite"></p>
 <label for="device-script-path">脚本绝对路径</label>
@@ -122,9 +123,23 @@
 <button id="device-script-test" type="submit" value="test" disabled>测试路径</button>
 <button id="device-script-preview" type="submit" value="preview" disabled>预览脚本</button>
 <button id="device-script-save" type="submit" value="set" disabled>保存路径</button>
+<button id="device-script-open" type="submit" value="read" disabled>编辑脚本</button>
 </div>
 <p id="device-script-result" role="status" aria-live="polite"></p>
 <pre id="device-script-content" class="code-editor hidden" aria-label="节点脚本预览"></pre>
+<section id="device-editor" class="hidden" aria-labelledby="device-editor-label">
+<label id="device-editor-label" for="device-editor-input">节点脚本内容</label>
+<p id="device-editor-meta"></p>
+<div class="script-editor">
+<pre id="device-editor-lines" class="script-gutter" aria-hidden="true"></pre>
+<div class="script-source">
+<pre id="device-editor-highlight" aria-hidden="true"></pre>
+<textarea id="device-editor-input" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+</div>
+</div>
+<div class="toolbar"><button id="device-editor-save" type="button" disabled>保存到节点</button><button id="device-editor-close" type="button">关闭编辑器</button></div>
+<p id="device-editor-result" role="status" aria-live="polite"></p>
+</section>
 </form>
 </div>
 <div class="panel"><h2>安全关机策略</h2><dl id="plan-config"></dl></div>

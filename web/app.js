@@ -176,7 +176,7 @@ function populateScriptNodes(devices) {
   if (devices.some(d=>d.name === previous)) select.value = previous;
 }
 const selectedDevice = ()=>status?.plan.devices.find(d=>d.name === $('device-script-node').value);
-const scriptButtons = ['device-script-test','device-script-preview','device-script-save'];
+const scriptButtons = ['device-script-test','device-script-preview','device-script-save','device-script-open'];
 function disableScriptActions(disabled) {
   $('device-script-path').disabled = disabled;
   scriptButtons.forEach(id=>{$(id).disabled=disabled;});
@@ -187,6 +187,95 @@ function clearDevicePreview() {
   preview.classList.add('hidden');
 }
 let scriptLoad = 0;
+let editing = null;
+let editorBusy = false;
+const editorText = $('device-editor-input');
+const dirtyScript = ()=>editing && editorText.value !== editing.initial;
+function editorButtons() {
+  $('device-editor-save').disabled = editorBusy || !dirtyScript() || !editing ||
+    editing.name !== $('device-script-node').value || editing.path !== $('device-script-path').value;
+}
+function closeEditor() {
+  editing = null;
+  editorText.value = '';
+  $('device-editor-highlight').textContent = '';
+  $('device-editor-result').textContent = '';
+  $('device-editor').classList.add('hidden');
+  editorButtons();
+}
+function syncEditorScroll() {
+  $('device-editor-highlight').scrollTop = editorText.scrollTop;
+  $('device-editor-highlight').scrollLeft = editorText.scrollLeft;
+  $('device-editor-lines').scrollTop = editorText.scrollTop;
+}
+function highlightScript(text, windows) {
+  const words = windows ? /"[^"\n]*"|%[^%\n]+%|![A-Za-z_][\w]*!|\b(?:echo|set|setlocal|endlocal|if|else|for|in|do|goto|call|exit|shift|pause|start)\b/gi :
+    /"(?:\\.|[^"\\\n])*"|'[^'\n]*'|\$\{[^}\n]+\}|\$[A-Za-z_][\w]*|(?:^|[\s;|&])#.*|\b(?:if|then|elif|else|fi|case|esac|for|while|until|in|do|done|function|return|export|local|exec|exit)\b/g;
+  return text.split('\n').map(line=>{
+    if (windows && /^\s*@?(?:rem(?:\s|$)|::)/i.test(line)) return `<span class="script-comment">${escape(line)}</span>`;
+    let end = 0;
+    let rendered = '';
+    for (const match of line.matchAll(words)) {
+      const token = match[0];
+      const cls = !windows && /^[\s;|&]*#/.test(token) ? 'comment' : /^["']/.test(token) ? 'string' : /^[%$!]/.test(token) ? 'variable' : 'keyword';
+      rendered += escape(line.slice(end,match.index))+`<span class="script-${cls}">${escape(token)}</span>`;
+      end = match.index+token.length;
+    }
+    return rendered+escape(line.slice(end));
+  }).join('\n');
+}
+function renderEditor() {
+  $('device-editor-highlight').innerHTML = highlightScript(editorText.value, editing.windows)+'\n';
+  $('device-editor-lines').textContent = editorText.value.split('\n').map((_,i)=>i+1).join('\n')+'\n';
+  syncEditorScroll();
+  editorButtons();
+}
+function openEditor(name, path, result) {
+  editorText.value = result.content;
+  editing = {name,path,revision:result.revision,initial:editorText.value,windows:/\.(bat|cmd)$/i.test(result.tested),target:result.tested};
+  $('device-editor-meta').textContent = `${result.tested} · ${result.encoding}`;
+  $('device-editor-result').textContent = '';
+  $('device-editor').classList.remove('hidden');
+  renderEditor();
+  editorText.focus();
+}
+editorText.addEventListener('input', renderEditor);
+editorText.addEventListener('scroll', syncEditorScroll);
+$('device-editor-close').addEventListener('click', ()=>{if (!dirtyScript() || confirm('放弃尚未保存的脚本修改？')) closeEditor();});
+window.addEventListener('beforeunload',event=>{if (dirtyScript()) {event.preventDefault();event.returnValue='';}});
+$('device-editor-save').addEventListener('click',async()=>{
+  if ($('device-editor-save').disabled) return;
+  if (!confirm(`保存「${editing.name}」上的 ${editing.target}？节点会备份旧脚本。`)) return;
+  const selected = editing;
+  const content = editorText.value;
+  const field = $('device-editor-result');
+  const select = $('device-script-node');
+  editorBusy = true;
+  editorText.readOnly = true;
+  select.disabled = true;
+  $('device-editor-close').disabled = true;
+  setManagementButtons(true);
+  disableScriptActions(true);
+  editorButtons();
+  field.textContent = '正在校验并保存到节点…';
+  try {
+    const result = await api('device-script',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({device:selected.name,path:selected.path,revision:selected.revision,content,operation:'write'})});
+    selected.revision = result.revision;
+    selected.initial = content;
+    field.textContent = result.backup ? '已保存。节点备份 · '+result.backup : '文件内容一致。';
+  } catch (error) {
+    field.textContent = error.message;
+  } finally {
+    editorBusy = false;
+    editorText.readOnly = false;
+    select.disabled = false;
+    $('device-editor-close').disabled = false;
+    setManagementButtons(false);
+    disableScriptActions(false);
+    editorButtons();
+  }
+});
 async function loadDeviceScript() {
   const select = $('device-script-node');
   const name = select.value;
@@ -224,6 +313,35 @@ function setManagementButtons(busy) {
   const device = selectedDevice();
   $('device-check').disabled = busy || !device;
   $('device-update').disabled = busy || !device || device.legacy_ssh;
+  $('device-bundle').disabled = busy || !device || device.legacy_ssh;
+}
+async function downloadSelectedBundle() {
+  const device = selectedDevice();
+  const select = $('device-script-node');
+  const message = $('device-management-result');
+  if (!device) return;
+  select.disabled = true;
+  setManagementButtons(true);
+  message.textContent = '正在生成节点部署包…';
+  try {
+    const response = await fetch('/api/device-bundle',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({device:device.name})});
+    if (!response.ok) throw new Error((await response.json()).error || '无法生成节点部署包');
+    const file = URL.createObjectURL(await response.blob());
+    const link = document.createElement('a');
+    link.href = file;
+    link.download = response.headers.get('Content-Disposition')?.match(/filename="([^"\r\n]+)"/)?.[1] || 'UPS-Node.zip';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(file),60000);
+    message.textContent = '部署包已生成。请解压到节点的管理员目录并执行安装。';
+  } catch(error) {
+    message.textContent = error.message;
+  } finally {
+    select.disabled = false;
+    setManagementButtons(false);
+  }
 }
 async function checkSelected(name) {
   const result = await api('device-check?device='+encodeURIComponent(name));
@@ -245,7 +363,7 @@ async function manageSelected(update) {
   try {
     if (update) {
       const result = await api('device-update', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({device:device.name})});
-      message.textContent = (result.updated?'节点已更新至 v':'节点已运行 v')+result.version;
+      message.textContent = (result.updated?'节点已更新至 v':'节点已运行 v')+result.version+(result.acl?' · '+result.acl:'');
       const outcome = await checkSelected(device.name).catch(error=>'刷新检查结果失败 · '+error.message);
       message.textContent += ' · '+outcome;
       await loadDeviceScript();
@@ -263,12 +381,18 @@ async function manageSelected(update) {
 }
 $('device-check').addEventListener('click', ()=>manageSelected(false));
 $('device-update').addEventListener('click', ()=>manageSelected(true));
+$('device-bundle').addEventListener('click', downloadSelectedBundle);
 $('device-script-node').addEventListener('change', ()=>{
+  if (dirtyScript() && !confirm('放弃尚未保存的脚本修改并切换节点？')) {
+    $('device-script-node').value = editing.name;
+    return;
+  }
+  closeEditor();
   $('device-management-result').textContent = '';
   setManagementButtons(false);
   loadDeviceScript();
 });
-$('device-script-path').addEventListener('input', clearDevicePreview);
+$('device-script-path').addEventListener('input', ()=>{clearDevicePreview();editorButtons();});
 $('device-script-form').addEventListener('submit', async event => {
   event.preventDefault();
   const select = $('device-script-node');
@@ -276,6 +400,7 @@ $('device-script-form').addEventListener('submit', async event => {
   const message = $('device-script-result');
   if (!select.value || input.disabled) return;
   const operation = event.submitter?.value || 'test';
+  if (operation === 'read' && dirtyScript() && !confirm('放弃当前草稿并重新打开脚本？')) return;
   const request = {device: select.value, path: input.value, operation};
   select.disabled = true;
   setManagementButtons(true);
@@ -290,6 +415,9 @@ $('device-script-form').addEventListener('submit', async event => {
       renderStatus(await api('status'));
     } else if (operation === 'test') {
       message.textContent = (selectedDevice()?.platform === 'win' ? 'BAT/CMD 路径和权限检查通过：' : '路径、权限和 Bash 语法检查通过：')+result.tested;
+    } else if (operation === 'read') {
+      openEditor(request.device,request.path,result);
+      message.textContent = '已打开 · '+result.tested;
     } else {
       const preview = $('device-script-content');
       preview.textContent = result.preview;

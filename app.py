@@ -22,11 +22,12 @@ import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from urllib.parse import urlsplit, parse_qs
 
 from core import Controller, SCRIPT_NAMES, LABELS, utc
 import layout
-from node_distribution import UPDATE_FILE, UPDATE_TOKEN, sign_runner
+from node_distribution import SCRIPT_NAMESPACE, UPDATE_FILE, UPDATE_TOKEN, archive_path, archive_settings, build_bundle, sign_message, sign_runner
 import plan as planlib
 
 ROOT = Path(__file__).resolve().parent      # 程序包：代码与网页
@@ -169,12 +170,17 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError('请选择已登记的节点')
         return device
 
-    def device_script(self, name, path=None, operation="set"):
+    def device_script(self, name, path=None, operation="set", *, change=None):
         device = self.selected_device(name)
         if 'node_id' not in device:
             raise ValueError('旧 Windows SSH/BAT 节点只能检查连接。请先安装节点包并接入受管模式')
         started = time.monotonic()
-        result = planlib.device_script_path(self.app.root, device, path, operation=operation)
+        if operation == 'write':
+            envelope, _ = sign_message(self.app.root, {'node_id': device['node_id'], 'path': path,
+                                       'revision': change['revision'], 'content': change['content']}, SCRIPT_NAMESPACE)
+            result = planlib.device_script_path(self.app.root, device, path, operation=operation, payload=envelope)
+        else:
+            result = planlib.device_script_path(self.app.root, device, path, operation=operation)
         if operation == 'set':
             self.app.remember_device_script(name, result['path'], started if path is None else time.monotonic())
         return result
@@ -191,6 +197,20 @@ class Handler(BaseHTTPRequestHandler):
             result = planlib.send_node_update(self.app.root, device, envelope)
         self.app.store.audit('device_update', '{}: {}'.format(name, result['version']))
         return result
+
+    def download_device_bundle(self, name):
+        device = self.selected_device(name)
+        if 'node_id' not in device:
+            raise ValueError('旧 Windows 节点请先使用 nutdash device repackage 生成迁移包')
+        node = {key: device[key] for key in ('name', 'ip', 'user', 'port', 'node_id', 'platform')}
+        with (self.app.root / 'runtime/nutdash.lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            prior = archive_settings(archive_path(self.app.root, node))
+            address = 'https://' + self.headers['Host']
+            options = SimpleNamespace(update_url=address, offline=False, ssh_source=prior.get('ssh_source'))
+            output, _ = build_bundle(ROOT, self.app.root, node, options)
+            return self.send(200, output.read_bytes(), 'application/zip',
+                             {'Content-Disposition': 'attachment; filename="{}"'.format(output.name)})
 
     def do_GET(self):
         try:
@@ -295,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorize():
             return
         path = urlsplit(self.path).path
-        if self.command != 'POST' or self.server.credentials is None or path not in ('/api/device-script', '/api/device-update'):
+        if self.command != 'POST' or self.server.credentials is None or path not in ('/api/device-script', '/api/device-update', '/api/device-bundle'):
             return self.send(405, {'error': '请通过 HTTPS 管理节点'}, extra={'Allow': 'GET'})
         if not self.same_https_origin():
             return self.send(403, {'error': '请从当前 HTTPS 面板提交修改'})
@@ -305,30 +325,43 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(415, {'error': '请求须使用 JSON'})
         try:
             size = int(self.headers.get('Content-Length', '0'))
-            if not 0 < size <= 4096:
+            if not 0 < size <= (400000 if path == '/api/device-script' else 4096):
                 raise ValueError('请求长度无效')
             change = json.loads(self.rfile.read(size))
-            if path == '/api/device-update':
+            if path in ('/api/device-update', '/api/device-bundle'):
                 if not isinstance(change, dict) or set(change) != {'device'} or not isinstance(change['device'], str):
-                    raise ValueError('请选择要更新的节点')
+                    raise ValueError('请选择节点')
+                if path == '/api/device-bundle':
+                    return self.download_device_bundle(change['device'])
                 with self.app.plan_lock:
                     busy = self.app.plan['state'] != 'idle'
                 if busy:
                     return self.send(409, {'error': '断电倒计时或安全关机期间暂不能更新节点'})
                 return self.send(200, self.update_device(change['device']))
-            if (not isinstance(change, dict) or set(change) - {'device', 'path', 'operation'}
+            if (not isinstance(change, dict) or set(change) - {'device', 'path', 'operation', 'content', 'revision'}
                     or not isinstance(change.get('path'), str) or not isinstance(change.get('device'), str)):
                 raise ValueError('请选择节点并输入脚本路径')
             operation = change.get('operation', 'set')
-            if operation not in ('set', 'test', 'preview'):
+            if operation not in ('set', 'test', 'preview', 'read', 'write'):
                 raise ValueError('未知的脚本操作')
-            if operation == 'set':
+            if operation == 'write':
+                if (not isinstance(change.get('revision'), str) or not re.fullmatch(r'[a-f0-9]{64}', change['revision'])
+                        or not isinstance(change.get('content'), str) or len(change['content'].encode('utf-8')) > 64 * 1024):
+                    raise ValueError('脚本内容过大或版本无效，请重新打开编辑器')
+            elif set(change) & {'content', 'revision'}:
+                raise ValueError('此操作不接受脚本内容')
+            if operation in ('set', 'write'):
                 with self.app.plan_lock:
                     plan = self.app.plan
                     busy = plan['state'] == 'shutdown' and not plan.get('finished')
                 if busy:
                     return self.send(409, {'error': '关机任务正在执行，请在任务结束后修改路径'})
-            result = self.device_script(change['device'], change['path'], operation)
+            if operation == 'write':
+                result = self.device_script(change['device'], change['path'], operation, change=change)
+                if result['backup']:
+                    self.app.store.audit('device_script_content_saved', '{}: {}'.format(change['device'], result['saved']))
+            else:
+                result = self.device_script(change['device'], change['path'], operation)
             if operation == 'set':
                 self.app.store.audit('device_script_changed', '{}: {}'.format(change['device'], result['path'] or '恢复默认'))
             return self.send(200, result)
