@@ -193,8 +193,8 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError('SSH 端口不通，未向节点发送更新')
         with (self.app.root / 'runtime/nutdash.lock').open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            envelope, _, _ = sign_runner(ROOT, self.app.root)
-            result = planlib.send_node_update(self.app.root, device, envelope)
+            envelope, version, _ = sign_runner(ROOT, self.app.root)
+            result = planlib.send_node_update(self.app.root, device, envelope, version)
         self.app.store.audit('device_update', '{}: {}'.format(name, result['version']))
         return result
 

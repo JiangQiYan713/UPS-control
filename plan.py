@@ -260,20 +260,34 @@ def inspect_device(root, device, network=None):
             'probe': network, 'version': version, 'script': script, 'ts': time.time()}
 
 
-def send_node_update(root, device, payload):
+def node_update_result(root, device, version, updated):
+    result = {'version': version, 'updated': updated}
+    if device.get('platform') == 'win' and tuple(map(int, version.split('.'))) >= (1, 3, 0):
+        status, reply = run_remote(root, device, 'nutdash-repair-acl ' + device['node_id'], 55)
+        result['acl'] = '已修复 Windows 安装目录及默认 BAT/CMD 权限' if status == 0 and 'NUTDASH_ACL_OK' in reply.splitlines() else ('Windows 权限修复未完成：' + (reply or '节点无应答'))
+    return result
+
+
+def send_node_update(root, device, payload, offered):
+    rc, report = check_device(root, device, timeout=12)
+    prefix = 'NUTDASH_OK ' + device['node_id'] + ' '
+    if rc == 0:
+        for line in report.splitlines():
+            if line.startswith(prefix):
+                installed = line[len(prefix):].partition(' ')[0]
+                if re.fullmatch(r'\d+\.\d+\.\d+', installed) and tuple(map(int, installed.split('.'))) >= tuple(map(int, offered.split('.'))):
+                    return node_update_result(root, device, installed, False)
     rc, text = run_remote(root, device, 'nutdash-update ' + device['node_id'], 25, payload=payload)
     for line in text.splitlines():
         match = re.fullmatch(r'NUTDASH_UPDATE (\d+\.\d+\.\d+) (updated|current)', line)
         if rc == 0 and match:
-            result = {'version': match[1], 'updated': match[2] == 'updated'}
-            if device.get('platform') == 'win' and tuple(map(int, match[1].split('.'))) >= (1, 3, 0):
-                status, reply = run_remote(root, device, 'nutdash-repair-acl ' + device['node_id'], 55)
-                result['acl'] = '已修复 Windows 安装目录及默认 BAT/CMD 权限' if status == 0 and 'NUTDASH_ACL_OK' in reply.splitlines() else ('Windows 权限修复未完成：' + (reply or '节点无应答'))
-            return result
+            return node_update_result(root, device, match[1], match[2] == 'updated')
     if '请求与此节点的授权或标识不匹配' in text:
         raise ValueError('节点执行器暂不支持网页推送。请先通过签名更新源升级一次，或用新部署包重装执行器')
     if device.get('platform') == 'win' and '签名无效或更新包损坏' in text:
         raise ValueError('Windows 节点的旧执行器无法完成验签。请下载新版节点部署包，在节点上安装一次后再推送')
+    if device.get('platform') == 'win' and '节点 OpenSSH 验签超时' in text:
+        raise ValueError('旧 Windows 执行器的 OpenSSH 验签超时。请下载新版节点部署包，在节点本机安装一次')
     raise ValueError('无法确认节点已更新：' + (text or 'SSH 无应答或超时，请重新检查节点版本'))
 
 

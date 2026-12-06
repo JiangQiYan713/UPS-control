@@ -1,16 +1,16 @@
 {
-  "version": "2.5.0-rc.9",
+  "version": "2.5.0-rc.10",
   "layout": "程序目录 UPS-Control/ + 数据目录 UPS-Control-data/（升级只覆盖程序目录）",
   "files": [
     {
       "path": "README.md",
-      "size": 40993,
-      "sha256": "6044237df74f18e15b91da52b9cd625b826fdb6096db1e568a8e2b69f3aeec45"
+      "size": 41461,
+      "sha256": "f3437d4cd351f823466902be8191cf356a7268851e7c0d007cbb8e6460b05225"
     },
     {
       "path": "app.py",
-      "size": 38840,
-      "sha256": "5ecd4f66d74d1aa7838264bab1fdc7f4e8ed75dad2cd8488eccba71bcab8736e"
+      "size": 38855,
+      "sha256": "9103aff19502ddc74b2033e5b76c1e8dc49738405334d0f47b73a6b441e01b27"
     },
     {
       "path": "autostart.sh",
@@ -24,8 +24,8 @@
     },
     {
       "path": "core.py",
-      "size": 54805,
-      "sha256": "49de6f67e97b23f7f4b7def9b46d555f1a42dc51696da93d5199a132ab8230fa"
+      "size": 54806,
+      "sha256": "a582e5c37730e16b4d55e62a81829968311625797a1f98ff0c3ce876ba31ae65"
     },
     {
       "path": "docs/VALIDATION.md",
@@ -74,8 +74,8 @@
     },
     {
       "path": "node/actions.py",
-      "size": 19860,
-      "sha256": "0524b2e2a025efa62a8b24f85e41628d5705e223e3ebc5f6396b38662e8ec3dc"
+      "size": 20341,
+      "sha256": "16a15ce9f83f570fee81d59cdabc401d79be94c5e902a01f9e7a4090d0a9a1e7"
     },
     {
       "path": "node/manage.py",
@@ -99,8 +99,8 @@
     },
     {
       "path": "plan.py",
-      "size": 21910,
-      "sha256": "a050b9c8e9455bb0b958e9c8f977154ac73c3762b7271c20774da89638fbb3c8"
+      "size": 22717,
+      "sha256": "4c36ebf3afac43dfa19247dcbfc0e6858671e5180cf6da23fd315738d3c61a55"
     },
     {
       "path": "restore_legacy.py",
@@ -184,8 +184,8 @@
     },
     {
       "path": "tests/test_nutdash.py",
-      "size": 28589,
-      "sha256": "91fdae53ba46257c344bd7ad494394ef3b6f32fa5d384f41a30e9b795b2aab00"
+      "size": 30314,
+      "sha256": "22e9644e0118ae2538fe0dc9592a568bd96768b3ca0f9305792a55987dbc6be0"
     },
     {
       "path": "tests/test_system.py",

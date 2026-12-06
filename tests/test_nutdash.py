@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -189,7 +190,7 @@ class NutdashTests(unittest.TestCase):
         node_home = self.root / 'node'
         node_home.mkdir()
         action = node_home / 'actions.py'
-        previous = initial.replace(b"VERSION = '1.3.1'", b"VERSION = '1.3.0'")
+        previous = initial.replace(b"VERSION = '1.3.2'", b"VERSION = '1.3.1'")
         action.write_bytes(previous)
         response = io.BytesIO(envelope)
         with patch.object(manage, 'HOME', node_home), patch.object(manage, 'urlopen', return_value=response):
@@ -354,7 +355,7 @@ class NutdashTests(unittest.TestCase):
         signing, _ = distribution.keypair(self.root / distribution.SIGNING_KEY, 'test-signer')
         action = self.root / 'actions.py'
         active = (PACKAGE / 'node/actions.py').read_bytes()
-        action.write_bytes(active.replace(b"VERSION = '1.3.1'", b"VERSION = '1.3.0'"))
+        action.write_bytes(active.replace(b"VERSION = '1.3.2'", b"VERSION = '1.3.1'"))
         cfg = {'node_id': 'b' * 32, 'signing_key': signing}
         (self.root / 'node.json').write_text(json.dumps(cfg))
         signed, version, _ = distribution.sign_runner(PACKAGE, self.root)
@@ -439,11 +440,32 @@ class NutdashTests(unittest.TestCase):
             armor = Path(command[-1]).read_bytes()
             self.assertTrue(armor.startswith(b'-----BEGIN SSH SIGNATURE-----\n'))
             self.assertNotIn(b'\r', armor)
+            self.assertTrue(stat.S_ISREG(Path(options['stdin'].name).stat().st_mode))
+            self.assertTrue(stat.S_ISREG(Path(options['stdout'].name).stat().st_mode))
+            self.assertEqual(options['stdin'].read(), base64.b64decode(json.loads(envelope)['signed']))
+            options['stdin'].seek(0)
+            self.assertNotIn('input', options)
             return real_run(command, **options)
 
         with patch.object(Path, 'write_text', windows_write_text), patch.object(actions.subprocess, 'run', inspect_verify):
             _, verified = actions.verified_runner({'signing_key': signing}, envelope)
         self.assertEqual('.'.join(map(str, verified)), version)
+
+    def test_push_checks_node_version_before_sending_signed_payload(self):
+        device = {'node_id': 'a' * 32, 'platform': 'win'}
+        reply = 'NUTDASH_OK ' + device['node_id'] + ' '
+        with patch.object(plan, 'check_device', return_value=(0, reply + '1.3.2 system')), patch.object(
+                plan, 'run_remote', return_value=(0, 'NUTDASH_ACL_OK')) as remote:
+            self.assertFalse(plan.send_node_update(self.root, device, b'signed', '1.3.2')['updated'])
+            remote.assert_called_once_with(self.root, device, 'nutdash-repair-acl ' + device['node_id'], 55)
+        with patch.object(plan, 'check_device', return_value=(0, reply + '1.3.1 system')), patch.object(
+                plan, 'run_remote', side_effect=[(0, 'NUTDASH_UPDATE 1.3.2 updated'), (0, 'NUTDASH_ACL_OK')]) as remote:
+            self.assertTrue(plan.send_node_update(self.root, device, b'signed', '1.3.2')['updated'])
+            self.assertEqual(remote.call_args_list[0].kwargs['payload'], b'signed')
+        with patch.object(plan, 'check_device', return_value=(0, reply + '1.3.1 system')), patch.object(
+                plan, 'run_remote', return_value=(1, '节点 OpenSSH 验签超时')):
+            with self.assertRaisesRegex(ValueError, '下载新版节点部署包'):
+                plan.send_node_update(self.root, device, b'signed', '1.3.2')
 
     def test_http_update_failure_and_bundle_address_prefer_current_panel(self):
         from http.client import RemoteDisconnected

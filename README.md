@@ -1,4 +1,8 @@
-# UPS Control Portable 2.5.0-rc.9
+# UPS Control Portable 2.5.0-rc.10
+
+## 2.5.0-rc.10 Windows 节点验签超时
+
+节点执行器 `1.3.2` 用二进制文件连接 OpenSSH 验签的标准输入和输出，避免在 Windows SSH 会话里等待管道关闭。监控机先通过 SSH 查询节点版本，节点已运行当前或更新版本时直接返回版本检查结果。仍使用旧验签器且推送报超时的 Windows 节点，可在 HTTPS 面板下载对应节点 ZIP，以管理员身份运行 `py -3 manage.py install` 一次。
 
 ## 2.5.0-rc.9 Windows 节点验签与主机名
 

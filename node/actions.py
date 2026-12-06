@@ -14,7 +14,7 @@ import sys
 import tempfile
 import uuid
 
-VERSION = '1.3.1'
+VERSION = '1.3.2'
 ROOT = Path(__file__).resolve().parent
 UPDATE_LIMIT = 1024 * 1024
 UPDATE_NAMESPACE = 'nutdash-node-v1'
@@ -48,16 +48,22 @@ def verified_message(cfg, envelope, namespace):
         signature = base / 'signature'
         # Older ssh-keygen builds require an LF-terminated armor header, including on Windows.
         signature.write_bytes(document['signature'].encode('ascii'))
+        message_file = base / 'message'
+        message_file.write_bytes(message)
         try:
-            subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(allowed), '-I', 'ups-monitor',
-                            '-n', namespace, '-s', str(signature)], input=message, capture_output=True,
-                           check=True, timeout=10)
+            # Use regular file handles from both Windows OpenSSH forced commands and local updates.
+            # A pipe can leave the Win32 client waiting for end-of-input or output closure.
+            with message_file.open('rb') as source, (base / 'verify.log').open('w+b') as report:
+                process = subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(allowed), '-I', 'ups-monitor',
+                                          '-n', namespace, '-s', str(signature)], stdin=source,
+                                         stdout=report, stderr=subprocess.STDOUT, timeout=10)
+                report.seek(0)
+                error = report.read(8192).lower()
         except FileNotFoundError:
             raise SignatureError('节点找不到 ssh-keygen，请安装 OpenSSH 客户端') from None
         except subprocess.TimeoutExpired:
-            raise SignatureError('节点 OpenSSH 验签超时') from None
-        except subprocess.CalledProcessError as exc:
-            error = (exc.stderr or b'').lower()
+            raise SignatureError('节点 OpenSSH 读取签名文件超时，请在节点本机检查 ssh-keygen') from None
+        if process.returncode:
             if any(message in error for message in (b'unknown option', b'invalid option', b'illegal option')):
                 raise SignatureError('节点 OpenSSH 不支持签名验证，请检查 ssh-keygen -Y verify') from None
             if b'missing header' in error or b'sshsig_armor' in error:
