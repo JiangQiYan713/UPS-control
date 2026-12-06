@@ -11,6 +11,7 @@ const mmss = sec => { sec=Math.max(0,Math.ceil(sec)); return `${String(Math.floo
 const deviceStates = {pending:['等待开始',''],checking:['检测中',''],sending:['正在下发关机命令','warn'],sent:['命令已下发 · 等待关机','warn'],failed:['发送失败 · 重试中','bad'],confirming:['确认离线中','warn'],offline:['已关机',''],timeout:['超时未关机','bad'],'dry-run':['演练 · 未执行','']};
 const jobStates = {pending:'等待执行',running:'执行中',done:'成功',failed:'失败','dry-run':'演练 · 未执行',skipped:'已跳过',unknown:'中断 · 结果未知',handed_off:'已交给系统关机（数据库已断开）'};
 const selfStates = {waiting:'等待其他设备关机',notifying:'发送通知',before_shutdown:'执行 before_shutdown.sh',shutting_down:'断开数据库 · 关闭本机',done:'已完成',failed:'失败'};
+const monitorAction = value=>value === 'keep_running' ? '保持运行' : '关闭监控机';
 async function api(path, options = {}) {
   const response = await fetch('/api/'+path,{cache:'no-store', ...options});
   const result = await response.json();
@@ -32,23 +33,22 @@ function renderPlan() {
     $('plan-detail').textContent = `市电断开于 ${when(cur.started)}。倒计时内恢复供电将自动取消；结束后进入安全关机（${n} 台设备）。`;
   } else if (cur.state === 'shutdown') {
     const devs = Object.values(cur.devices || {}), done = devs.filter(d=>['offline','dry-run'].includes(d.status)).length;
-    const finished = cur.finished && cur.dry_run;
     banner.className = 'plan-banner shutdown';
-    $('plan-state').textContent = finished ? '安全关机演练已完成' : '安全关机进行中' + (cur.dry_run ? '（演练）' : '');
+    $('plan-state').textContent = cur.finished && cur.dry_run ? '安全关机演练已完成' : cur.finished && cur.keep_monitor ? '节点关机流程已结束 · 监控机继续运行' : '安全关机进行中' + (cur.dry_run ? '（演练）' : '');
     $('plan-timer').textContent = `${done} / ${devs.length} 台已关机`;
     $('plan-detail').textContent = `${cur.reason}，开始于 ${when(cur.started)}。恢复供电不会中止此流程。当前：${selfText(cur.self)}`;
   } else {
     banner.className = 'plan-banner idle';
     $('plan-state').textContent = '无任务计划';
     $('plan-timer').textContent = '';
-    $('plan-detail').textContent = p.error ? '安全关机配置有误：' + p.error : `市电断开后开始 ${span(p.countdown_seconds)}倒计时；超时将安全关闭 ${n} 台设备和本机。`;
+    $('plan-detail').textContent = p.error ? '安全关机配置有误：' + p.error : `市电断开后开始 ${span(p.countdown_seconds)}倒计时；倒计时结束后向 ${n} 台设备发出关机请求，监控机按节点处理结果执行策略。`;
   }
   const show = cur.state === 'shutdown';
   $('plan-progress').classList.toggle('hidden', !show);
   if (show) {
-    $('progress-body').innerHTML = Object.entries(cur.devices||{}).map(([name,d])=>{const [t,c]=deviceStates[d.status]||[d.status,''];return `<tr><td>${escape(name)}</td><td>${escape(d.ip)}</td><td>${badge(t,c)}</td><td>${escape(d.detail)}</td><td>${escape(when(d.ts))}</td></tr>`;}).join('') || '<tr><td colspan="5">列表中没有设备，直接进入本机关机步骤。</td></tr>';
+    $('progress-body').innerHTML = Object.entries(cur.devices||{}).map(([name,d])=>{const [t,c]=deviceStates[d.status]||[d.status,''];return `<tr><td>${escape(name)}</td><td>${escape(d.ip)}</td><td>${badge(t,c)}</td><td>${escape(d.detail)}</td><td>${escape(when(d.ts))}</td></tr>`;}).join('') || '<tr><td colspan="5">没有启用的节点，按监控机策略处理。</td></tr>';
     const left = cur.wait_deadline - serverNow();
-    $('plan-progress-note').textContent = cur.finished ? '其他设备阶段已结束。' : `恢复供电不会中止此流程。最多再等待 ${mmss(left)}，超时仍未关机的设备将被记录，本机照常关机。`;
+    $('plan-progress-note').textContent = cur.finished ? '节点处理阶段已结束。' : `最多再等待 ${mmss(left)}。超时仍未关机的设备将被记录，${cur.dry_run ? '演练模式' : '监控机将'+monitorAction(p.monitor_policy?.effective.monitor_on_timeout)}。`;
     definition('self-step', [['本机步骤', selfText(cur.self)]]);
   }
 }
@@ -432,20 +432,50 @@ $('device-script-form').addEventListener('submit', async event => {
     disableScriptActions(false);
   }
 });
+function renderPlanSettings(p) {
+  const policy = p.monitor_policy;
+  definition('plan-config', [['执行模式', p.error ? '配置错误（按演练处理）：' + p.error : p.mode==='live' ? '实际执行' : '演练：走完流程但不执行 bat、不关机'],
+    ['配置文件', p.configured ? 'shutdown/shutdown.json' : '未配置（使用默认值，无设备）'], ['断电倒计时', p.countdown_seconds + ' 秒'],
+    ['倒计时中 UPS 低电量', p.low_battery_immediate ? '立即进入安全关机' : '继续倒计时'], ['等待其他设备关机上限', p.device_wait_seconds + ' 秒'],
+    ['全部节点关机后', monitorAction(policy.effective.monitor_on_success)], ['等待超时后', monitorAction(policy.effective.monitor_on_timeout)],
+    ['设备数量', `${p.devices.filter(d=>d.enabled).length} 台启用 / 共 ${p.devices.length} 台`]]);
+  $('monitor-policy-form').classList.toggle('hidden',location.protocol !== 'https:' || Boolean(p.error));
+  $('monitor-on-success').value = policy.selected.monitor_on_success;
+  $('monitor-on-timeout').value = policy.selected.monitor_on_timeout;
+}
+$('monitor-policy-form').addEventListener('submit', async event=>{
+  event.preventDefault();
+  const submit = $('monitor-policy-save');
+  const success = $('monitor-on-success');
+  const timeout = $('monitor-on-timeout');
+  const note = $('monitor-policy-result');
+  const change = {monitor_on_success:success.value, monitor_on_timeout:timeout.value};
+  if (Object.values(change).includes('shutdown') && !confirm('保存后，监控机会在所选条件下执行本机关机。继续保存？')) return;
+  submit.disabled = success.disabled = timeout.disabled = true;
+  try {
+    const policy = await api('monitor-policy',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(change)});
+    status.plan.monitor_policy = policy;
+    status.plan.configured = true;
+    renderPlanSettings(status.plan);
+    renderPlan();
+    note.textContent = '已保存，下次安全关机按此策略执行。';
+  } catch(error) {
+    note.textContent = error.message;
+  } finally {
+    submit.disabled = success.disabled = timeout.disabled = false;
+  }
+});
 async function loadPlan(){
   const [jobs, sc] = await Promise.all([api('jobs'), api('scripts')]); scripts = sc;
   $('script-view').textContent = scripts[$('script-name').value] || '';
   const p = status.plan;
   populateScriptNodes(p.devices);
-  definition('plan-config', [['执行模式', p.error ? '配置错误（按演练处理）：' + p.error : p.mode==='live' ? '实际执行' : '演练：走完流程但不执行 bat、不关机'],
-    ['配置文件', p.configured ? 'shutdown/shutdown.json' : '未配置（使用默认值，无设备）'], ['断电倒计时', p.countdown_seconds + ' 秒'],
-    ['倒计时中 UPS 低电量', p.low_battery_immediate ? '立即进入安全关机' : '继续倒计时'], ['等待其他设备关机上限', p.device_wait_seconds + ' 秒，超时后本机照常关机'],
-    ['设备数量', `${p.devices.filter(d=>d.enabled).length} 台启用 / 共 ${p.devices.length} 台`]]);
+  renderPlanSettings(p);
   $('jobs-body').innerHTML=jobs.length?jobs.map(j=>`<tr><td>${escape(when(j.created))}</td><td>${escape(j.name)} / #${j.event_id}</td><td>${badge(j.mode,j.mode==='live'?'warn':'')}</td><td>${escape(jobStates[j.status]||j.status)}<details><summary>执行详情</summary><pre>${escape(j.result||'等待执行')}</pre></details></td></tr>`).join(''):'<tr><td colspan="4">暂无执行记录</td></tr>';
 }
 function loadSettings(){
   const c = settings;
-  definition('settings-monitor', [['主机名称', c.host_label], ['NUT 目标', c.ups], ['采样间隔', c.poll_seconds + ' 秒'], ['连续确认次数', c.confirm_samples], ['通信失败确认次数', c.communication_failures], ['原始采样保留', c.retention_days + ' 天']]);
+  definition('settings-monitor', [['主机名称', c.hostname ?? '—'], ['NUT 目标', c.ups], ['采样间隔', c.poll_seconds + ' 秒'], ['连续确认次数', c.confirm_samples], ['通信失败确认次数', c.communication_failures], ['原始采样保留', c.retention_days + ' 天']]);
   const m = c.matrix;
   definition('settings-matrix', m.error ? [['状态', '配置错误：' + m.error]] : m.enabled ? [['状态', '已启用'], ['服务器', m.homeserver], ['账号', m.user], ['聊天室', m.room], ['只读查询', m.commands_enabled?'已启用':'未启用'], ['推送事件', m.events.join(', ')]] : [['状态', '未配置 / 未启用（botconfig/matrix.json）']]);
   const s = c.smtp;

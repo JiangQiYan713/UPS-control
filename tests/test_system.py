@@ -146,6 +146,38 @@ class TestSystem(unittest.TestCase):
             self.assertEqual(self.app.plan, {'state': 'idle'})
             self.assertIn('power_restored', self.kinds())
 
+    def test_monitor_policy_selects_action_from_completion_result(self):
+        from laptop_power import LaptopPower
+        device = {'name': 'node', 'ip': '192.0.2.1', 'user': 'u', 'bat': 'C:\\ups\\stop.bat'}
+        for outcome, keep in (('offline', False), ('timeout', True)):
+            with self.subTest(outcome=outcome):
+                self.with_plan(mode='live', countdown_seconds=10, devices=[device],
+                               monitor_on_success='shutdown', monitor_on_timeout='keep_running')
+                self.app.store.set('machine', self.app.new_machine())
+                self.app.machine = self.app.new_machine()
+                self.app.laptop_power = LaptopPower(self.root, 'enabled')
+                exit_requested = threading.Event()
+
+                def finish_device(root, cfg, device, deadline, stop, update):
+                    update(outcome, 'node result')
+
+                with patch('laptop_power.LaptopPower.profile', return_value='power-saver'), patch(
+                        'core.planlib.shutdown_device', finish_device), patch.object(
+                        self.app, 'run_script_now', return_value=('done', 'ok')) as scripts, patch.object(
+                        self.app, 'poweroff_host', side_effect=lambda *_: exit_requested.set()):
+                    self.confirm(ups('OB'), 100)
+                    self.app.observe(ups('OB'), now=120)
+                    if keep:
+                        plan = self.wait_plan(lambda p: p.get('keep_monitor') is True)
+                        self.assertIn('超时', plan['self']['detail'])
+                        scripts.assert_not_called()
+                        self.assertFalse(exit_requested.is_set())
+                    else:
+                        self.assertTrue(exit_requested.wait(5))
+                        scripts.assert_called_once()
+                        self.assertEqual(scripts.call_args.args[0], 'before_shutdown.sh')
+                    self.confirm(ups('OL'), 140)
+
     def test_power_restored_within_countdown_cancels(self):
         self.with_plan(countdown_seconds=300)
         self.confirm(ups(), 0)
@@ -459,7 +491,7 @@ class TestSystem(unittest.TestCase):
         self.assertEqual(self.kinds().count('power_on_battery'),1)
 
     def test_http_is_read_only_without_login(self):
-        self.app.save_config({'smtp': {'password': 'PRIVATE'}})
+        self.app.save_config({'smtp': {'password': 'PRIVATE'}, 'host_label': 'hostname-from-old-backup'})
         server = WebServer(('127.0.0.1',0), self.app)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -470,11 +502,18 @@ class TestSystem(unittest.TestCase):
                 client.request('GET',url)
                 r=client.getresponse();self.assertEqual(r.status,200,url);body=r.read().decode()
                 json.loads(body);self.assertNotIn('PRIVATE',body)
+            with patch('core.socket.gethostname', return_value='current-monitor'):
+                client.request('GET', '/api/settings')
+                response = client.getresponse()
+                self.assertEqual(response.status, 200)
+                settings = json.loads(response.read())
+            self.assertEqual(settings['hostname'], 'current-monitor')
+            self.assertEqual(self.app.config()['host_label'], 'hostname-from-old-backup')
             client.request('GET','/api/status')
             status=json.loads(client.getresponse().read())
             self.assertEqual(status['plan']['current'], {'state': 'idle'})
             for method, url in [('POST','/api/settings'),('POST','/api/scripts'),('POST','/api/login'),('POST','/api/device-script'),
-                                ('POST','/api/device-update'),('PUT','/api/settings')]:
+                                ('POST','/api/device-update'),('POST','/api/monitor-policy'),('PUT','/api/settings')]:
                 client.request(method,url,json.dumps({'automation':{'mode':'live'}}),{'Content-Type':'application/json'})
                 r=client.getresponse();self.assertEqual(r.status,405);r.read()
             client.request('GET', '/api/device-check?device=win-node')
@@ -566,6 +605,23 @@ class TestSystem(unittest.TestCase):
                 endpoint = '/api/device-script'
                 request = json.dumps({'device': 'linux-node', 'path': '/opt/ups-node/custom.sh'})
                 action = {'Content-Type': 'application/json', 'Origin': 'https://localhost:' + str(server.server_port)}
+                policy = {'monitor_on_success': 'keep_running', 'monitor_on_timeout': 'shutdown'}
+                for fields, code in ((action, 401), ({**headers, **action, 'Origin': 'https://example.org'}, 403),
+                                     ({**headers, **action}, 200)):
+                    client.request('POST', '/api/monitor-policy', json.dumps(policy), fields)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, code)
+                    outcome = json.loads(response.read())
+                    if code == 200:
+                        self.assertEqual(outcome['selected'], policy)
+                saved = json.loads((self.root / planlib.CONFIG_RELATIVE).read_bytes())
+                self.assertEqual(saved['monitor_on_timeout'], 'shutdown')
+                self.assertEqual(len(saved['devices']), 3)
+                with patch.object(self.app, 'plan', {'state': 'countdown'}):
+                    client.request('POST', '/api/monitor-policy', json.dumps(policy), {**headers, **action})
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 409)
+                    response.read()
                 result = {'path': '/opt/ups-node/custom.sh', 'default': '/opt/ups-node/safe_shutdown.sh'}
                 with patch('app.planlib.device_script_path', return_value=result) as remote:
                     for fields, code in ((action, 401), ({**headers, **action, 'Origin': 'https://example.org'}, 403)):

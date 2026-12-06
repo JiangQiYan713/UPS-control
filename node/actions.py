@@ -14,12 +14,16 @@ import sys
 import tempfile
 import uuid
 
-VERSION = '1.3.0'
+VERSION = '1.3.1'
 ROOT = Path(__file__).resolve().parent
 UPDATE_LIMIT = 1024 * 1024
 UPDATE_NAMESPACE = 'nutdash-node-v1'
 SCRIPT_NAMESPACE = 'nutdash-node-script-v1'
 SCRIPT_LIMIT = 64 * 1024
+
+
+class SignatureError(ValueError):
+    pass
 
 
 def runner_version(data):
@@ -40,12 +44,25 @@ def verified_message(cfg, envelope, namespace):
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
         allowed = base / 'allowed-signers'
-        allowed.write_text('ups-monitor ' + cfg['signing_key'] + '\n', encoding='ascii')
+        allowed.write_bytes(('ups-monitor ' + cfg['signing_key'] + '\n').encode('ascii'))
         signature = base / 'signature'
-        signature.write_text(document['signature'], encoding='ascii')
-        subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(allowed), '-I', 'ups-monitor',
-                        '-n', namespace, '-s', str(signature)], input=message, capture_output=True,
-                       check=True, timeout=10)
+        # Older ssh-keygen builds require an LF-terminated armor header, including on Windows.
+        signature.write_bytes(document['signature'].encode('ascii'))
+        try:
+            subprocess.run(['ssh-keygen', '-Y', 'verify', '-f', str(allowed), '-I', 'ups-monitor',
+                            '-n', namespace, '-s', str(signature)], input=message, capture_output=True,
+                           check=True, timeout=10)
+        except FileNotFoundError:
+            raise SignatureError('节点找不到 ssh-keygen，请安装 OpenSSH 客户端') from None
+        except subprocess.TimeoutExpired:
+            raise SignatureError('节点 OpenSSH 验签超时') from None
+        except subprocess.CalledProcessError as exc:
+            error = (exc.stderr or b'').lower()
+            if any(message in error for message in (b'unknown option', b'invalid option', b'illegal option')):
+                raise SignatureError('节点 OpenSSH 不支持签名验证，请检查 ssh-keygen -Y verify') from None
+            if b'missing header' in error or b'sshsig_armor' in error:
+                raise SignatureError('签名文件格式无效：OpenSSH 无法读取签名头') from None
+            raise SignatureError('签名验证失败，请核对节点登记的签名公钥和监控机签名密钥') from None
     return json.loads(message)
 
 
@@ -63,6 +80,8 @@ def receive_update(cfg):
     envelope = sys.stdin.buffer.read(UPDATE_LIMIT + 1)
     try:
         payload, offered = verified_runner(cfg, envelope)
+    except SignatureError:
+        raise
     except (ValueError, KeyError, TypeError, SyntaxError, subprocess.SubprocessError) as exc:
         raise ValueError('签名无效或更新包损坏') from exc
     target = ROOT / 'actions.py'
@@ -265,6 +284,8 @@ def receive_script_edit(cfg, value):
         if (request['node_id'] != cfg['node_id'] or request['path'] != value
                 or not re.fullmatch(r'[a-f0-9]{64}', request['revision']) or not isinstance(request['content'], str)):
             raise ValueError('更新目标不匹配')
+    except SignatureError:
+        raise
     except (ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         raise ValueError('脚本更新签名无效或目标不匹配') from exc
     windows = os.name == 'nt'

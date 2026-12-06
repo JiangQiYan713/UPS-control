@@ -25,7 +25,9 @@ KNOWN_HOSTS_RELATIVE = 'shutdown/known_hosts'
 DEFAULT_LINUX_SCRIPT = '/opt/ups-node/safe_shutdown.sh'
 DEFAULTS = {'mode': 'dry-run', 'countdown_seconds': 300, 'low_battery_immediate': True,
             'device_wait_seconds': 600, 'check_interval_seconds': 5, 'offline_confirm_checks': 3,
-            'command_timeout_seconds': 30, 'retry_seconds': 30}
+            'command_timeout_seconds': 30, 'retry_seconds': 30, 'monitor_on_success': 'auto', 'monitor_on_timeout': 'auto'}
+MONITOR_POLICY_KEYS = ('monitor_on_success', 'monitor_on_timeout')
+MONITOR_POLICY_VALUES = ('auto', 'keep_running', 'shutdown')
 RANGES = {'countdown_seconds': (10, 86400), 'device_wait_seconds': (30, 7200), 'check_interval_seconds': (1, 60),
           'offline_confirm_checks': (1, 20), 'command_timeout_seconds': (5, 300), 'retry_seconds': (5, 600)}
 # bat 路径错误时 cmd 的提示（英文/中文 Windows）：没有执行任何东西，需要改配置后重试。
@@ -40,6 +42,13 @@ def defaults():
     cfg = dict(DEFAULTS)
     cfg.update(devices=[], configured=False)
     return cfg
+
+
+def monitor_policy(cfg):
+    settings = {key: cfg[key] for key in MONITOR_POLICY_KEYS}
+    if any(value not in MONITOR_POLICY_VALUES for value in settings.values()):
+        raise ValueError('监控机策略必须是 auto、keep_running 或 shutdown')
+    return settings
 
 
 def load_config(root, *, path=None):
@@ -67,6 +76,7 @@ def load_config(root, *, path=None):
     for key, (lo, hi) in RANGES.items():
         if type(cfg[key]) is not int or not lo <= cfg[key] <= hi:
             raise ValueError('{} 应为 {}–{} 的整数'.format(key, lo, hi))
+    monitor_policy(cfg)
     devices = raw.get('devices', [])
     if not isinstance(devices, list) or len(devices) > 50:
         raise ValueError('devices 必须是列表，最多 50 台')
@@ -262,6 +272,8 @@ def send_node_update(root, device, payload):
             return result
     if '请求与此节点的授权或标识不匹配' in text:
         raise ValueError('节点执行器暂不支持网页推送。请先通过签名更新源升级一次，或用新部署包重装执行器')
+    if device.get('platform') == 'win' and '签名无效或更新包损坏' in text:
+        raise ValueError('Windows 节点的旧执行器无法完成验签。请下载新版节点部署包，在节点上安装一次后再推送')
     raise ValueError('无法确认节点已更新：' + (text or 'SSH 无应答或超时，请重新检查节点版本'))
 
 

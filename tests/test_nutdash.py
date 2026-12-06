@@ -189,7 +189,7 @@ class NutdashTests(unittest.TestCase):
         node_home = self.root / 'node'
         node_home.mkdir()
         action = node_home / 'actions.py'
-        previous = initial.replace(b"VERSION = '1.3.0'", b"VERSION = '1.2.0'")
+        previous = initial.replace(b"VERSION = '1.3.1'", b"VERSION = '1.3.0'")
         action.write_bytes(previous)
         response = io.BytesIO(envelope)
         with patch.object(manage, 'HOME', node_home), patch.object(manage, 'urlopen', return_value=response):
@@ -199,7 +199,7 @@ class NutdashTests(unittest.TestCase):
         broken['signed'] = base64.b64encode(b'forged payload').decode('ascii')
         with patch.object(manage, 'HOME', node_home), patch.object(
                 manage, 'urlopen', return_value=io.BytesIO(json.dumps(broken).encode())):
-            with self.assertRaises(manage.subprocess.CalledProcessError):
+            with self.assertRaisesRegex(ValueError, '签名验证失败'):
                 manage.update(node_cfg, True)
             self.assertEqual(action.read_bytes(), initial)
         authorized = self.root / 'authorized_keys'
@@ -354,7 +354,7 @@ class NutdashTests(unittest.TestCase):
         signing, _ = distribution.keypair(self.root / distribution.SIGNING_KEY, 'test-signer')
         action = self.root / 'actions.py'
         active = (PACKAGE / 'node/actions.py').read_bytes()
-        action.write_bytes(active.replace(b"VERSION = '1.3.0'", b"VERSION = '1.2.0'"))
+        action.write_bytes(active.replace(b"VERSION = '1.3.1'", b"VERSION = '1.3.0'"))
         cfg = {'node_id': 'b' * 32, 'signing_key': signing}
         (self.root / 'node.json').write_text(json.dumps(cfg))
         signed, version, _ = distribution.sign_runner(PACKAGE, self.root)
@@ -407,7 +407,7 @@ class NutdashTests(unittest.TestCase):
 
         with patch.object(actions, 'ROOT', self.root), patch.object(manage, 'HOME', self.root), patch.dict(
                 sys.modules, {'manage': manage}), patch.object(actions, 'validate_linux_script', side_effect=Path):
-            with self.assertRaisesRegex(ValueError, '签名无效'):
+            with self.assertRaisesRegex(ValueError, '签名验证失败'):
                 send(request, distribution.NAMESPACE)
             with self.assertRaisesRegex(ValueError, '目标不匹配'):
                 send(dict(request, node_id='d' * 32))
@@ -422,6 +422,28 @@ class NutdashTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, '已在节点上变更'):
                 send(request)
             self.assertEqual(len(list(self.root.glob('*.bak'))), 1)
+
+    @unittest.skipUnless(shutil.which('ssh-keygen'), '需要 OpenSSH 工具')
+    def test_signature_files_keep_lf_under_windows_text_translation(self):
+        from node import actions
+        signing, _ = distribution.keypair(self.root / distribution.SIGNING_KEY, 'old-openssh-test')
+        envelope, version, _ = distribution.sign_runner(PACKAGE, self.root)
+        original_write_text = Path.write_text
+        real_run = actions.subprocess.run
+
+        def windows_write_text(path, data, *args, **options):
+            return original_write_text(path, data.replace('\n', '\r\n'), *args, **options)
+
+        def inspect_verify(command, **options):
+            self.assertEqual(Path(command[4]).read_bytes(), ('ups-monitor ' + signing + '\n').encode('ascii'))
+            armor = Path(command[-1]).read_bytes()
+            self.assertTrue(armor.startswith(b'-----BEGIN SSH SIGNATURE-----\n'))
+            self.assertNotIn(b'\r', armor)
+            return real_run(command, **options)
+
+        with patch.object(Path, 'write_text', windows_write_text), patch.object(actions.subprocess, 'run', inspect_verify):
+            _, verified = actions.verified_runner({'signing_key': signing}, envelope)
+        self.assertEqual('.'.join(map(str, verified)), version)
 
     def test_http_update_failure_and_bundle_address_prefer_current_panel(self):
         from http.client import RemoteDisconnected

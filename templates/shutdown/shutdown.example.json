@@ -3,6 +3,8 @@
   "countdown_seconds": 300,
   "low_battery_immediate": true,
   "device_wait_seconds": 600,
+  "monitor_on_success": "auto",
+  "monitor_on_timeout": "auto",
   "check_interval_seconds": 5,
   "offline_confirm_checks": 3,
   "command_timeout_seconds": 30,

@@ -142,7 +142,17 @@
 </section>
 </form>
 </div>
-<div class="panel"><h2>安全关机策略</h2><dl id="plan-config"></dl></div>
+<div class="panel"><h2>安全关机策略</h2><dl id="plan-config"></dl>
+<form id="monitor-policy-form" class="hidden">
+<h3>节点处理结束后的监控机动作</h3>
+<label for="monitor-on-success">全部节点确认关机后</label>
+<select id="monitor-on-success"><option value="auto">自动（启用笔记本模式时保持运行）</option><option value="keep_running">保持运行</option><option value="shutdown">关闭监控机</option></select>
+<label for="monitor-on-timeout">等待节点关机超时后</label>
+<select id="monitor-on-timeout"><option value="auto">自动（启用笔记本模式时保持运行）</option><option value="keep_running">保持运行</option><option value="shutdown">关闭监控机</option></select>
+<div class="toolbar"><button id="monitor-policy-save" type="submit">保存监控机策略</button></div>
+<p id="monitor-policy-result" role="status" aria-live="polite"></p>
+</form>
+</div>
 <div class="panel">
 <div class="panel-heading"><div><h2>本机脚本（只读）</h2><p>断电/恢复/低电量时执行事件脚本；安全关机最后执行 before_shutdown.sh 和 shutdown.sh。</p></div>
 <select id="script-name"><option>before_shutdown.sh</option><option>shutdown.sh</option><option>on_battery.sh</option><option>on_restore.sh</option><option>on_low_battery.sh</option></select></div>

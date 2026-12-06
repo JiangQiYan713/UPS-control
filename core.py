@@ -28,7 +28,7 @@ from layout import atomic_json
 from laptop_power import LaptopPower
 import plan as planlib
 
-VERSION = '2.5.0-rc.8'
+VERSION = '2.5.0-rc.9'
 LABELS = {'power_on_battery': '市电断开 / 电池供电', 'power_restored': '市电恢复',
           'low_battery': 'UPS 低电量', 'communication_lost': 'UPS 通信中断',
           'communication_restored': 'UPS 通信恢复', 'shutdown_due': '自动关机条件满足（旧版）',
@@ -254,6 +254,29 @@ class Controller:
             logging.error('安全关机配置无效：%s', e)
             self.plan_cfg = planlib.defaults()
 
+    def monitor_policy(self, cfg=None):
+        selected = planlib.monitor_policy(self.plan_cfg if cfg is None else cfg)
+        automatic = 'keep_running' if self.laptop_power.enabled else 'shutdown'
+        return {'selected': selected, 'effective': {key: automatic if value == 'auto' else value
+                                                     for key, value in selected.items()}}
+
+    def save_monitor_policy(self, requested):
+        policy = planlib.monitor_policy(requested)
+        path = self.root / planlib.CONFIG_RELATIVE
+        with self.plan_lock:
+            if self.closed or (self.plan['state'] != 'idle' and not self.plan.get('finished')):
+                return None
+            if path.is_symlink():
+                raise ValueError('shutdown/shutdown.json 不能是符号链接')
+            planlib.load_config(self.root)
+            raw = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+            raw.update(policy)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_json(path, raw)
+            self.plan_cfg = dict(self.plan_cfg, configured=True, **policy)
+        self.store.audit('monitor_policy_changed', json.dumps(policy, ensure_ascii=False))
+        return self.monitor_policy()
+
     def load_matrix(self):
         """读取 botconfig/matrix.json；配置有误只影响 Matrix 通知，不影响监控。"""
         self.matrix_cfg, self.matrix, self.matrix_error = None, None, None
@@ -271,6 +294,7 @@ class Controller:
         with self.cfg_lock:
             cfg = copy.deepcopy(self.cfg)
         if public:
+            cfg['hostname'] = socket.gethostname()
             cfg.pop('auth', None)
             cfg['smtp']['password_set'] = bool(cfg['smtp']['password'])
             cfg['smtp']['password'] = ''
@@ -797,14 +821,17 @@ class Controller:
             while time.monotonic() < limit and not self.stop.is_set() and self.store.rows(
                     "SELECT 1 FROM deliveries WHERE event_id=? AND status='pending' LIMIT 1", (finished_event,)):
                 self.stop.wait(1)
-            if not dry and self.laptop_power.enabled:
+            outcome = 'monitor_on_timeout' if remaining else 'monitor_on_success'
+            monitor_action = self.monitor_policy(cfg)['effective'][outcome]
+            if not dry and monitor_action == 'keep_running':
                 with self.store.tx():
                     with self.plan_lock:
                         if self.machine.get('mode') == 'OL':
                             self.plan = dict(IDLE)
                         else:
                             self.plan.update(finished=True, finished_at=time.time(), keep_monitor=True)
-                            self.plan['self'] = {'status': 'done', 'detail': '节点关机流程已结束，监控机继续运行'}
+                            detail = '节点等待已超时，监控机继续运行' if remaining else '节点关机流程已结束，监控机继续运行'
+                            self.plan['self'] = {'status': 'done', 'detail': detail}
                         self.store.set('plan', self.plan)
                 return
             mode = 'dry-run' if dry else 'live'
@@ -932,7 +959,7 @@ class Controller:
         return {'current': current, 'error': self.plan_error, 'configured': cfg['configured'],
                 'mode': 'dry-run' if self.plan_error else cfg['mode'],
                 'countdown_seconds': cfg['countdown_seconds'], 'device_wait_seconds': cfg['device_wait_seconds'],
-                'low_battery_immediate': cfg['low_battery_immediate'], 'devices': devices}
+                'low_battery_immediate': cfg['low_battery_immediate'], 'monitor_policy': self.monitor_policy(cfg), 'devices': devices}
 
     def status(self):
         return {'version': VERSION, 'root': str(self.root), 'data_dir': str(self.root), 'package_dir': str(self.package), 'latest': self.latest, 'now': time.time(),

@@ -315,7 +315,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.authorize():
             return
         path = urlsplit(self.path).path
-        if self.command != 'POST' or self.server.credentials is None or path not in ('/api/device-script', '/api/device-update', '/api/device-bundle'):
+        if self.command != 'POST' or self.server.credentials is None or path not in ('/api/device-script', '/api/device-update', '/api/device-bundle', '/api/monitor-policy'):
             return self.send(405, {'error': '请通过 HTTPS 管理节点'}, extra={'Allow': 'GET'})
         if not self.same_https_origin():
             return self.send(403, {'error': '请从当前 HTTPS 面板提交修改'})
@@ -328,6 +328,15 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= (400000 if path == '/api/device-script' else 4096):
                 raise ValueError('请求长度无效')
             change = json.loads(self.rfile.read(size))
+            if path == '/api/monitor-policy':
+                if not isinstance(change, dict) or set(change) != set(planlib.MONITOR_POLICY_KEYS):
+                    raise ValueError('请选择节点关机完成和超时后的监控机动作')
+                with (self.app.root / 'runtime/nutdash.lock').open('a') as lease:
+                    fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    policy = self.app.save_monitor_policy(change)
+                if policy is None:
+                    return self.send(409, {'error': '关机流程进行中，请在任务结束后修改监控机策略'})
+                return self.send(200, policy)
             if path in ('/api/device-update', '/api/device-bundle'):
                 if not isinstance(change, dict) or set(change) != {'device'} or not isinstance(change['device'], str):
                     raise ValueError('请选择节点')
