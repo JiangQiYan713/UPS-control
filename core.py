@@ -28,7 +28,7 @@ from layout import atomic_json
 from laptop_power import LaptopPower
 import plan as planlib
 
-VERSION = '2.5.0-rc.10'
+VERSION = '2.5.0-rc.11'
 LABELS = {'power_on_battery': '市电断开 / 电池供电', 'power_restored': '市电恢复',
           'low_battery': 'UPS 低电量', 'communication_lost': 'UPS 通信中断',
           'communication_restored': 'UPS 通信恢复', 'shutdown_due': '自动关机条件满足（旧版）',

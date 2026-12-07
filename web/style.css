@@ -70,7 +70,8 @@ body{margin:0;min-height:100vh;background:var(--bg-img),var(--bg);background-att
 button,input,select,textarea{font:inherit;color:inherit}
 button,.button{border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);padding:9px 14px;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;min-height:38px;transition:border-color .15s,background .15s}
 button:hover,.button:hover{border-color:var(--accent);background:var(--accent-soft)}
-button:focus-visible,.button:focus-visible,select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button:disabled,button:disabled:hover{cursor:not-allowed;background:var(--surface-2);border-color:var(--line);color:var(--muted);opacity:.65}
+button:focus-visible,.button:focus-visible,select:focus-visible,input:focus-visible,.event-scroll:focus-visible,.event-scroll pre:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 #chart:focus{outline:none}
 .hidden{display:none!important}
 h1,h2,p{margin:0}
@@ -118,24 +119,22 @@ header{display:flex;justify-content:space-between;align-items:center;margin-bott
 .badge.warn{background:var(--warn-bg);color:var(--warn-ink)}
 .badge.bad{background:var(--bad-bg);color:var(--bad-ink)}
 .metrics article,.panel,.hero,.notice{backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur)}
-.hero{background:var(--hero-bg);border:1px solid var(--hero-line);border-radius:var(--radius);padding:26px 34px;display:flex;justify-content:space-between;align-items:center;gap:16px;overflow:hidden;margin-bottom:22px;box-shadow:var(--shadow)}
-.hero h2{font-size:28px;letter-spacing:-.5px}
-.hero p{margin:8px 0 0;color:var(--hero-ink);overflow-wrap:anywhere}
-.hero-symbol{font-size:100px;line-height:1;color:var(--hero-sym);padding-right:15px}
-.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;margin:0 0 22px}
+.hero{background:var(--hero-bg);border:1px solid var(--hero-line);border-radius:var(--radius);padding:13px 16px;display:flex;align-items:center;box-shadow:var(--shadow)}
+.hero h2{font-size:clamp(17px,1.6vw,22px);line-height:1.35;letter-spacing:-.5px}
+.hero p{margin:5px 0 0;color:var(--hero-ink);font-size:12px;overflow-wrap:anywhere}
+.metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--overview-gap);margin:0}
 .metrics article,.panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow),var(--glow)}
-.metrics article{padding:22px 25px;min-width:0}
+.metrics article{padding:10px 13px;min-width:0}
 .metrics span,.metrics small{display:block;font-size:12px;color:var(--muted)}
-.metrics strong{display:block;font-size:36px;font-weight:600;letter-spacing:-1px;margin:10px 0 4px;font-variant-numeric:tabular-nums}
+.metrics strong{display:block;font-size:clamp(21px,2.2vw,30px);line-height:1.2;font-weight:600;letter-spacing:-1px;margin:4px 0 1px;font-variant-numeric:tabular-nums}
 .metrics small{font-size:10px}
 .panel{padding:26px;margin-bottom:22px;min-width:0}
 .panel-heading{display:flex;align-items:center;justify-content:space-between;gap:16px 20px;margin-bottom:14px;flex-wrap:wrap}
 .panel-heading p{margin-bottom:0;font-size:11px}
 .toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .toolbar .button{font-size:12px;padding:8px 12px}
-select,#device-script-path{border:1px solid var(--line);border-radius:10px;background:var(--input-bg);color:var(--ink);padding:8px 12px;min-height:38px;width:auto;max-width:100%;outline:none;font-size:12px}
+select,#device-script-path,#event-query{border:1px solid var(--line);border-radius:10px;background:var(--input-bg);color:var(--ink);padding:8px 12px;min-height:38px;width:auto;max-width:100%;font-size:12px}
 select:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--focus)}
-.two-col{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px}
 dl{margin:0}
 dl div{display:flex;justify-content:space-between;border-bottom:1px solid var(--line-soft);padding:11px 0;gap:20px}
 dl div:last-child{border:0}
@@ -223,7 +222,6 @@ footer span{overflow-wrap:anywhere}
 [data-theme=cute-night] .plan-banner.countdown{box-shadow:0 0 34px rgba(255,211,77,.30)}
 [data-theme=cute-night] .plan-banner.shutdown{box-shadow:0 0 38px rgba(255,59,92,.45)}
 [data-theme=cute-night] .plan-timer{text-shadow:0 0 16px currentColor}
-[data-theme=cute-night] .hero-symbol{text-shadow:0 0 24px #ff4fd8,0 0 4px #ff4fd8}
 [data-theme=cute-night] .metrics strong{text-shadow:0 0 14px rgba(255,79,216,.35)}
 [data-theme=cute-night] nav button.active{box-shadow:inset 3px 0 0 #ff4fd8}
 [data-theme=cute-night] aside{border-right-color:rgba(255,79,216,.25)}
@@ -235,7 +233,6 @@ footer span{overflow-wrap:anywhere}
   main{padding:28px 26px 16px}
   .shell{grid-template-columns:208px minmax(0,1fr)}
   .aside-inner{padding:28px 16px 22px}
-  .metrics{gap:12px}.metrics article{padding:18px}.metrics strong{font-size:30px}
   .plan-state{font-size:38px}.plan-timer{font-size:44px}
 }
 /* ---- Pad 竖屏：侧边栏收成图标栏 ---- */
@@ -248,7 +245,6 @@ footer span{overflow-wrap:anywhere}
   nav button span{display:none}
   .theme-switch button span{display:none}
   .theme-switch button{padding:5px}
-  .two-col{grid-template-columns:1fr}
 }
 /* ---- 手机（含 Android）：顶部吸顶导航 ---- */
 @media (max-width:760px){
@@ -275,10 +271,7 @@ footer span{overflow-wrap:anywhere}
   .plan-state{font-size:30px}.plan-timer{font-size:38px}
   .plan-banner.shutdown .plan-timer{font-size:26px}
   .plan-detail{font-size:13px}
-  .hero{padding:18px 20px}.hero h2{font-size:21px}.hero-symbol{font-size:60px;padding:0}
-  .metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-bottom:16px}
-  .metrics article{padding:14px 16px}.metrics strong{font-size:26px;margin:6px 0 2px}
-  .two-col{grid-template-columns:1fr;gap:0}
+  .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .panel{padding:16px;margin-bottom:16px}
   .panel-heading{flex-direction:column;align-items:stretch}
   .toolbar{gap:8px}.toolbar select{flex:1 1 40%;font-size:16px}.toolbar .button{flex:1 1 100%;justify-content:center}
@@ -293,3 +286,71 @@ footer span{overflow-wrap:anywhere}
 
 #device-script-form{display:grid;gap:8px;justify-items:start}
 #device-script-path{width:min(100%,42rem)}
+
+/* Keep the power summary compact and place supporting status alongside the trend on wide screens. */
+#page-overview{--overview-gap:12px}
+#page-overview .plan-banner{padding:13px 20px;margin-bottom:var(--overview-gap);gap:12px}
+#page-overview .plan-banner .eyebrow{margin-bottom:5px}
+#page-overview .plan-state{font-size:clamp(22px,2.25vw,31px)}
+#page-overview .plan-timer{font-size:clamp(21px,2.8vw,36px)}
+#page-overview .plan-timer:empty{display:none}
+#page-overview .plan-detail{margin-top:5px;font-size:12px}
+.power-summary,.overview-main,.overview-health{display:grid;gap:var(--overview-gap);min-width:0}
+.power-summary{margin-bottom:var(--overview-gap)}
+#page-overview .panel{padding:14px 16px;margin:0 0 var(--overview-gap)}
+#page-overview .panel-heading{margin-bottom:9px;gap:8px 12px}
+.overview-main{margin-bottom:var(--overview-gap);align-items:start}
+#page-overview .overview-main .panel{margin:0}
+.overview-health dl div{padding:4px 0;gap:4px 10px}
+#page-overview th,#page-overview td{padding:8px 9px}
+.overview-health{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media (min-width:1030px){
+  .power-summary{grid-template-columns:minmax(180px,1fr) minmax(0,2.6fr)}
+}
+@media (min-width:1180px){
+  main:has(> #page-overview:not(.hidden)){padding-top:26px}
+  main:has(> #page-overview:not(.hidden)) > header{margin-bottom:18px}
+  .overview-main{grid-template-columns:minmax(0,1.95fr) minmax(260px,1fr)}
+  .overview-health{grid-template-columns:minmax(0,1fr)}
+}
+@media (max-width:600px){
+  #page-overview{--overview-gap:9px}
+  .overview-health{grid-template-columns:minmax(0,1fr)}
+  #page-overview .plan-banner,#page-overview .panel{padding:12px 13px}
+  #page-overview .toolbar .button{flex:0 0 auto}
+  .overview-health dl div{flex-direction:row;gap:8px}
+  .overview-health dd{text-align:right}
+}
+
+/* Each event panel has its own scroll area and collapsed, bounded details. */
+.events-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:14px}
+.events-panel{padding:16px;margin:0;align-self:start}
+.events-panel .panel-heading{margin-bottom:10px}
+.event-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:end}
+.event-filters label{display:grid;gap:3px;min-width:0;flex:1 1 7rem;color:var(--muted);font-size:12px}
+.event-filters label:last-child{flex-basis:11rem}
+.event-filters select,#event-query{width:100%}
+.event-count{margin:7px 0;font-size:11px}
+.event-scroll{max-height:min(62vh,36rem);overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;margin:0;padding:0}
+.event-scroll table{min-width:26rem;border-collapse:separate;border-spacing:0}
+.event-scroll th{position:sticky;top:0;z-index:1;background:var(--surface-2)}
+.event-scroll th,.event-scroll td{padding:8px 7px}
+.event-scroll td{overflow-wrap:anywhere}
+.event-scroll details{min-width:5.5rem}
+.event-scroll details pre{margin:5px 0 0;max-height:10rem;max-width:19rem;overflow:auto;overscroll-behavior:contain;background:var(--pre-bg);border-radius:5px;padding:6px 8px}
+@media (min-width:1260px){.events-grid{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr)}}
+@media (max-width:760px){
+  #event-query,.event-filters select{font-size:16px}
+  .events-panel{padding:12px}
+  .event-filters label:first-child{flex-grow:1.5}
+}
+
+#device-editor{width:min(58rem,calc(100% - 24px));max-height:calc(100% - 24px);padding:18px;border:1px solid var(--line);border-radius:var(--radius);background:var(--surface-2);color:var(--ink);box-shadow:0 15px 70px #0006;overflow:auto}
+#device-editor::backdrop{background:rgba(10,12,20,.63)}
+.editor-heading{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.editor-footer{justify-content:flex-end}
+#device-editor-meta,#device-editor-result{overflow-wrap:anywhere;margin:7px 0}
+#device-editor-meta{font:12px/1.5 Consolas,monospace}
+#device-editor-result:empty{display:none}
+#device-editor .script-editor{height:clamp(9rem,52dvh,30rem)}
+#device-editor-save:not(:disabled){background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}

@@ -1,11 +1,11 @@
 {
-  "version": "2.5.0-rc.10",
+  "version": "2.5.0-rc.11",
   "layout": "程序目录 UPS-Control/ + 数据目录 UPS-Control-data/（升级只覆盖程序目录）",
   "files": [
     {
       "path": "README.md",
-      "size": 41461,
-      "sha256": "f3437d4cd351f823466902be8191cf356a7268851e7c0d007cbb8e6460b05225"
+      "size": 41886,
+      "sha256": "4c089dd734f1533ea71b8b46218351782db3c364753276f59fdcf0c46d6d0884"
     },
     {
       "path": "app.py",
@@ -25,7 +25,7 @@
     {
       "path": "core.py",
       "size": 54806,
-      "sha256": "a582e5c37730e16b4d55e62a81829968311625797a1f98ff0c3ce876ba31ae65"
+      "sha256": "7985edc56303cdb041d39675ba8d9541c712d1fe44e0d0d374ca58d8b2019e3b"
     },
     {
       "path": "docs/VALIDATION.md",
@@ -214,18 +214,18 @@
     },
     {
       "path": "web/app.js",
-      "size": 35382,
-      "sha256": "9c3234a60828a206b1305c7919958c2a519e1620ab8b45384bb98425d4522d14"
+      "size": 37140,
+      "sha256": "a455d96a6e1bfc42d2c209db8343c35129bfa5179605a2f710f3c7c5a851e8d2"
     },
     {
       "path": "web/index.html",
-      "size": 11872,
-      "sha256": "16d33d7c7781a52d8e44b7ac13f1872e9921c1adee9e50b266723eb1e8a1a83e"
+      "size": 12407,
+      "sha256": "d50d7642e76d5aaa12a0d5209e98d71a795096f9696ae7a1727842ea31571928"
     },
     {
       "path": "web/style.css",
-      "size": 27162,
-      "sha256": "977742078cb212578dd468101ed4f8f6519d112da6a017e374bb3f1d7c322c0c"
+      "size": 30776,
+      "sha256": "3842c8c7e5c6a84c58f5954afa33c72385927c4a933635ac5f0caf8e66791be1"
     },
     {
       "path": "web/theme.js",

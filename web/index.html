@@ -57,9 +57,9 @@
 <div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>状态</th><th>说明</th><th>更新时间</th></tr></thead><tbody id="progress-body"></tbody></table></div>
 <dl id="self-step"></dl>
 </div>
+<div class="power-summary">
 <div class="hero">
-<div><span class="eyebrow">POWER STATUS</span><h2 id="power-title">等待第一份采样</h2><p id="power-description">网页服务启动后，后台采集器会持续记录。</p></div>
-<div class="hero-symbol">ϟ</div>
+<div><h2 id="power-title">等待第一份采样</h2><p id="power-description">正在连接采集器。</p></div>
 </div>
 <div class="metrics">
 <article><span>输入电压</span><strong id="input-voltage">—</strong><small>V / 市电侧</small></article>
@@ -67,13 +67,11 @@
 <article><span>负载</span><strong id="load">—</strong><small>% / UPS 报告值</small></article>
 <article><span>电池估算电量</span><strong id="charge">—</strong><small>% / 非精密电量计</small></article>
 </div>
-<div class="panel">
-<div class="panel-heading"><div><h2>关机设备列表</h2><p>网络探测约每 30 秒刷新，SSH 登录及脚本检查约每 2 分钟刷新。</p></div></div>
-<div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>网络状态</th><th>ping / SSH 端口</th><th>关机脚本</th><th>SSH 与脚本检查</th></tr></thead><tbody id="devices-body"></tbody></table></div>
 </div>
+<div class="overview-main">
 <div class="panel">
 <div class="panel-heading">
-<div><h2>供电趋势</h2><p>持续记录；图表按时间抽样显示，CSV 保留原始采样。</p></div>
+<h2>供电趋势</h2>
 <div class="toolbar">
 <select id="metric"><option value="input.voltage">输入电压 / V</option><option value="output.voltage">输出电压 / V</option><option value="battery.voltage">电池电压 / V</option><option value="battery.charge">电池估算电量 / %</option><option value="ups.load">负载 / %</option></select>
 <select id="hours"><option value="1">近 1 小时</option><option value="24" selected>近 24 小时</option><option value="168">近 7 天</option><option value="720">近 30 天</option></select>
@@ -86,20 +84,33 @@
 </div>
 <div id="chart-info" class="muted chart-info"></div>
 </div>
-<div class="two-col">
+<div class="overview-health">
 <div class="panel"><h2>监测状态</h2><dl id="health"></dl></div>
-<div class="panel"><h2>通知状态</h2><dl id="mail-health"></dl><p class="muted">网络不可用时通知保留在本地，恢复后自动重试。</p></div>
+<div class="panel"><h2>通知状态</h2><dl id="mail-health"></dl></div>
+</div>
+</div>
+<div class="panel">
+<div class="panel-heading"><div><h2>关机设备列表</h2><p>网络探测约每 30 秒刷新，SSH 登录及脚本检查约每 2 分钟刷新。</p></div></div>
+<div class="table-wrap"><table><thead><tr><th>设备</th><th>IP</th><th>网络状态</th><th>ping / SSH 端口</th><th>关机脚本</th><th>SSH 与脚本检查</th></tr></thead><tbody id="devices-body"></tbody></table></div>
 </div>
 </section>
 
 <section id="page-events" class="page hidden">
-<div class="panel">
-<div class="panel-heading"><div><h2>供电事件</h2><p>展示最近 300 条，测试事件与旧版导入记录单独标记。</p></div><button id="refresh-events">刷新记录</button></div>
-<div class="table-wrap"><table><thead><tr><th>检测时间</th><th>事件</th><th>来源</th><th>详情</th></tr></thead><tbody id="events-body"></tbody></table></div>
+<div class="events-grid">
+<div class="panel events-panel">
+<div class="panel-heading"><h2 id="events-heading">供电事件</h2><button id="refresh-events" type="button">刷新记录</button></div>
+<div class="event-filters" role="group" aria-label="筛选供电事件">
+<label>类别<select id="event-type"><option value="">全部事件</option></select></label>
+<label>记录<select id="event-kind"><option value="">全部记录</option><option value="live">正式事件</option><option value="test">测试事件</option><option value="imported">旧版导入</option></select></label>
+<label>关键词<input id="event-query" type="search" placeholder="事件、编号或详情"></label>
 </div>
-<div class="panel">
-<div class="panel-heading"><div><h2>通知投递</h2><p>Matrix 聊天室与邮件；失败会保留错误原因并自动重试。</p></div></div>
-<div class="table-wrap"><table><thead><tr><th>事件编号</th><th>接收方</th><th>状态</th><th>尝试</th><th>最近错误 / 发送时间</th></tr></thead><tbody id="deliveries-body"></tbody></table></div>
+<p id="event-count" class="event-count" role="status" aria-live="polite">展示最近 300 条记录</p>
+<div class="table-wrap event-scroll" id="events-scroll" tabindex="0" role="region" aria-labelledby="events-heading"><table><thead><tr><th>检测时间</th><th>事件</th><th>来源</th><th>详情</th></tr></thead><tbody id="events-body"></tbody></table></div>
+</div>
+<div class="panel events-panel">
+<div class="panel-heading"><h2 id="deliveries-heading">通知投递</h2></div>
+<div class="table-wrap event-scroll" tabindex="0" role="region" aria-labelledby="deliveries-heading"><table><thead><tr><th>事件编号</th><th>接收方</th><th>状态</th><th>尝试</th><th>最近错误 / 发送时间</th></tr></thead><tbody id="deliveries-body"></tbody></table></div>
+</div>
 </div>
 </section>
 
@@ -127,21 +138,21 @@
 </div>
 <p id="device-script-result" role="status" aria-live="polite"></p>
 <pre id="device-script-content" class="code-editor hidden" aria-label="节点脚本预览"></pre>
-<section id="device-editor" class="hidden" aria-labelledby="device-editor-label">
-<label id="device-editor-label" for="device-editor-input">节点脚本内容</label>
+</form>
+</div>
+<dialog id="device-editor" aria-labelledby="device-editor-title">
+<div class="editor-heading"><h2 id="device-editor-title">编辑节点脚本</h2><button id="device-editor-close" type="button">关闭</button></div>
 <p id="device-editor-meta"></p>
 <div class="script-editor">
 <pre id="device-editor-lines" class="script-gutter" aria-hidden="true"></pre>
 <div class="script-source">
 <pre id="device-editor-highlight" aria-hidden="true"></pre>
-<textarea id="device-editor-input" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+<textarea id="device-editor-input" aria-label="节点脚本内容" wrap="off" spellcheck="false" autocomplete="off" autocapitalize="off" autofocus></textarea>
 </div>
 </div>
-<div class="toolbar"><button id="device-editor-save" type="button" disabled>保存到节点</button><button id="device-editor-close" type="button">关闭编辑器</button></div>
+<div class="toolbar editor-footer"><button id="device-editor-save" type="button" disabled>保存到节点</button></div>
 <p id="device-editor-result" role="status" aria-live="polite"></p>
-</section>
-</form>
-</div>
+</dialog>
 <div class="panel"><h2>安全关机策略</h2><dl id="plan-config"></dl>
 <form id="monitor-policy-form" class="hidden">
 <h3>节点处理结束后的监控机动作</h3>

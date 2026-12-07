@@ -85,8 +85,9 @@ function renderStatus(s) {
   definition('health',[['NUT 目标',settings?.ups_enabled===false?'采集已暂停':settings?.ups||'—'],['执行模式',s.mode==='live'?'实际执行':'演练 · 不执行 bat 和关机'],['后台任务',threadText],['低电量标志',s.machine.low?'LB':'未触发'],['笔记本节电',s.laptop_power?.power_saver?'节电中':s.laptop_power?.enabled?'待命':'—']]);
   const counts=Object.fromEntries(s.mail.map(r=>[r.status,r.count]));
   const mx=s.matrix||{};
-  definition('mail-health',[['Matrix 通知',mx.error?'配置错误：'+mx.error:mx.enabled?'已启用 · '+mx.room:'未配置 / 未启用'],['邮件通知',settings?.smtp.enabled?'已启用':'未配置 / 未启用'],['等待 / 重试',counts.pending||0],['已发送',counts.sent||0]]);
+  definition('mail-health',[['Matrix 通知',mx.error?'配置错误：'+mx.error:mx.enabled?'已启用 · '+mx.room:'未配置 / 未启用'],['邮件通知',settings?.smtp.enabled?'已启用':'未配置 / 未启用'],['投递记录',`已发送 ${counts.sent||0} · 等待 / 重试 ${counts.pending||0}`]]);
   $('data-path').textContent=s.data_dir; $('package-path').textContent=s.package_dir; document.querySelectorAll('.data-dir').forEach(e=>e.textContent=s.data_dir); $('version').textContent='PORTABLE / v'+s.version;
+  syncNodeControls();
   renderPlan();
 }
 // ---- 折线图：按容器实际像素宽度绘制（手机上文字不会被缩小），鼠标悬停 / 手指滑动显示该时间点数值 ----
@@ -97,7 +98,7 @@ const fullTime=ts=>new Date(ts*1000).toLocaleString('zh-CN',{year:'numeric',mont
 const fmtNum=v=>Math.abs(v)>=100?v.toFixed(0):Math.abs(v)>=10?v.toFixed(1).replace(/\.0$/,''):v.toFixed(2).replace(/\.?0+$/,'');
 function renderChart() {
   const svg=$('chart'), wrap=$('chart-wrap'), metric=$('metric').value, [label,unit]=METRICS[metric];
-  const W=Math.max(280,Math.round(wrap.clientWidth||1000)), small=W<560, H=small?220:270;
+  const W=Math.max(280,Math.round(wrap.clientWidth||1000)), small=W<560, H=small?192:224;
   svg.setAttribute('viewBox',`0 0 ${W} ${H}`); svg.style.height=H+'px';
   const pts=[];
   for(const s of samples){ const v=s.valid?Number(s.values[metric]):NaN; pts.push(Number.isFinite(v)?{ts:s.ts,v,raw:s.values[metric],status:s.values['ups.status'],count:s.count}:{ts:s.ts,gap:true}); }
@@ -162,11 +163,41 @@ function applyTheme(theme){
 }
 document.querySelectorAll('.theme-switch button').forEach(b=>b.onclick=()=>applyTheme(b.dataset.theme));
 applyTheme(document.documentElement.getAttribute('data-theme')||'light');
+let eventRecords = [];
+const eventSource = source=>({monitor:'监控机','legacy-import':'旧版导入'})[source] || source;
+function renderEvents() {
+  const type = $('event-type').value;
+  const kind = $('event-kind').value;
+  const query = $('event-query').value.trim().toLowerCase();
+  const filtered = eventRecords.filter(e=>{
+    const imported = e.source === 'legacy-import';
+    const matchesKind = !kind || (kind === 'test' && e.is_test) || (kind === 'imported' && imported) ||
+      (kind === 'live' && !e.is_test && !imported);
+    return (!type || e.type === type) && matchesKind && (!query || e.searchText.includes(query));
+  });
+  $('events-body').innerHTML = filtered.length ? filtered.map(e=>
+    `<tr><td>${escape(when(e.ts))}</td><td>${escape(e.label)} ${e.is_test?badge('测试','warn'):''}</td><td>${badge(eventSource(e.source))}</td><td><details><summary>详情 · #${escape(e.id)}</summary><pre tabindex="0" aria-label="事件详情">${escape(JSON.stringify(e.payload,null,2))}</pre></details></td></tr>`
+  ).join('') : `<tr><td colspan="4">${eventRecords.length?'没有符合条件的事件':'暂无事件'}</td></tr>`;
+  $('events-scroll').scrollTop = 0;
+  $('event-count').textContent = `显示 ${filtered.length} / ${eventRecords.length} 条 · 最近 300 条内筛选`;
+}
 async function loadEvents(){
   const [events,deliveries]=await Promise.all([api('events'),api('deliveries')]);
-  $('events-body').innerHTML=events.length?events.map(e=>`<tr><td>${escape(when(e.ts))}</td><td>${escape(e.label)} ${e.is_test?badge('测试','warn'):''}</td><td>${badge(e.source)}</td><td><details><summary>查看详情 · #${e.id}</summary><pre>${escape(JSON.stringify(e.payload,null,2))}</pre></details></td></tr>`).join(''):'<tr><td colspan="4">暂无事件</td></tr>';
-  $('deliveries-body').innerHTML=deliveries.length?deliveries.map(d=>`<tr><td>#${d.event_id}</td><td>${escape(d.recipient)}</td><td>${badge(d.status==='sent'?(d.recipient.startsWith('matrix:')?'Matrix 已发送':'SMTP 已接收'):'等待 / 重试',d.status==='sent'?'':'warn')}</td><td>${d.attempts}</td><td>${escape(d.last_error||when(d.sent_at))}</td></tr>`).join(''):'<tr><td colspan="5">尚无通知任务。配置 Matrix（botconfig/matrix.json）后，新的真实事件会创建投递任务。</td></tr>';
+  eventRecords = events.map(e=>({...e,searchText:[`#${e.id}`,e.type,e.label,e.source,eventSource(e.source),
+    JSON.stringify(e.payload)].join(' ').toLowerCase()}));
+  const type = $('event-type');
+  const selected = type.value;
+  const types = new Map(events.map(e=>[e.type,e.label]));
+  if (selected && !types.has(selected)) types.set(selected,type.selectedOptions[0].textContent);
+  const options = [...types].sort((a,b)=>a[1].localeCompare(b[1],'zh-CN')).map(([value,label])=>new Option(label,value));
+  type.replaceChildren(new Option('全部事件',''),...options);
+  type.value = selected;
+  renderEvents();
+  $('deliveries-body').innerHTML=deliveries.length?deliveries.map(d=>`<tr><td>#${escape(d.event_id)}</td><td>${escape(d.recipient)}</td><td>${badge(d.status==='sent'?(d.recipient.startsWith('matrix:')?'Matrix 已发送':'SMTP 已接收'):'等待 / 重试',d.status==='sent'?'':'warn')}</td><td>${escape(d.attempts)}</td><td>${d.last_error?`<details><summary>查看错误</summary><pre tabindex="0" aria-label="投递错误">${escape(d.last_error)}</pre></details>`:escape(when(d.sent_at))}</td></tr>`).join(''):'<tr><td colspan="5">尚无通知任务。</td></tr>';
 }
+$('event-type').addEventListener('change', renderEvents);
+$('event-kind').addEventListener('change', renderEvents);
+$('event-query').addEventListener('input', renderEvents);
 function populateScriptNodes(devices) {
   if (location.protocol !== 'https:') return;
   $('device-script-panel').classList.toggle('hidden', devices.length === 0);
@@ -174,12 +205,28 @@ function populateScriptNodes(devices) {
   const previous = select.value;
   select.replaceChildren(new Option('选择节点', ''), ...devices.map(d=>new Option(d.name, d.name)));
   if (devices.some(d=>d.name === previous)) select.value = previous;
+  if (previous && !select.value) loadDeviceScript();
+  syncNodeControls();
 }
 const selectedDevice = ()=>status?.plan.devices.find(d=>d.name === $('device-script-node').value);
 const scriptButtons = ['device-script-test','device-script-preview','device-script-save','device-script-open'];
-function disableScriptActions(disabled) {
+let nodeBusy = false;
+let nodePathLoading = false;
+function syncNodeControls() {
+  const device = selectedDevice();
+  const managed = device && !device.legacy_ssh;
+  const disabled = nodeBusy || nodePathLoading || !managed;
+  $('device-script-node').disabled = nodeBusy;
+  $('device-check').disabled = nodeBusy || !device;
+  $('device-update').disabled = nodeBusy || !managed;
+  $('device-bundle').disabled = nodeBusy || !managed;
   $('device-script-path').disabled = disabled;
   scriptButtons.forEach(id=>{$(id).disabled=disabled;});
+  editorButtons();
+}
+function setNodeBusy(busy) {
+  nodeBusy = busy;
+  syncNodeControls();
 }
 function clearDevicePreview() {
   const preview = $('device-script-content');
@@ -190,18 +237,26 @@ let scriptLoad = 0;
 let editing = null;
 let editorBusy = false;
 const editorText = $('device-editor-input');
+const editorDialog = $('device-editor');
 const dirtyScript = ()=>editing && editorText.value !== editing.initial;
 function editorButtons() {
-  $('device-editor-save').disabled = editorBusy || !dirtyScript() || !editing ||
-    editing.name !== $('device-script-node').value || editing.path !== $('device-script-path').value;
+  const device = selectedDevice();
+  $('device-editor-save').disabled = nodeBusy || editorBusy || !dirtyScript() || !device || device.legacy_ssh ||
+    editing.name !== device.name || editing.path !== $('device-script-path').value;
 }
 function closeEditor() {
   editing = null;
   editorText.value = '';
   $('device-editor-highlight').textContent = '';
   $('device-editor-result').textContent = '';
-  $('device-editor').classList.add('hidden');
+  if (editorDialog.open) {
+    editorDialog.close();
+    $('device-script-open').focus();
+  }
   editorButtons();
+}
+function requestEditorClose() {
+  if (!editorBusy && (!dirtyScript() || confirm('放弃尚未保存的脚本修改？'))) closeEditor();
 }
 function syncEditorScroll() {
   $('device-editor-highlight').scrollTop = editorText.scrollTop;
@@ -235,13 +290,14 @@ function openEditor(name, path, result) {
   editing = {name,path,revision:result.revision,initial:editorText.value,windows:/\.(bat|cmd)$/i.test(result.tested),target:result.tested};
   $('device-editor-meta').textContent = `${result.tested} · ${result.encoding}`;
   $('device-editor-result').textContent = '';
-  $('device-editor').classList.remove('hidden');
+  editorDialog.showModal();
   renderEditor();
   editorText.focus();
 }
 editorText.addEventListener('input', renderEditor);
 editorText.addEventListener('scroll', syncEditorScroll);
-$('device-editor-close').addEventListener('click', ()=>{if (!dirtyScript() || confirm('放弃尚未保存的脚本修改？')) closeEditor();});
+$('device-editor-close').addEventListener('click', requestEditorClose);
+editorDialog.addEventListener('cancel', event=>{event.preventDefault();requestEditorClose();});
 window.addEventListener('beforeunload',event=>{if (dirtyScript()) {event.preventDefault();event.returnValue='';}});
 $('device-editor-save').addEventListener('click',async()=>{
   if ($('device-editor-save').disabled) return;
@@ -249,14 +305,10 @@ $('device-editor-save').addEventListener('click',async()=>{
   const selected = editing;
   const content = editorText.value;
   const field = $('device-editor-result');
-  const select = $('device-script-node');
   editorBusy = true;
   editorText.readOnly = true;
-  select.disabled = true;
   $('device-editor-close').disabled = true;
-  setManagementButtons(true);
-  disableScriptActions(true);
-  editorButtons();
+  setNodeBusy(true);
   field.textContent = '正在校验并保存到节点…';
   try {
     const result = await api('device-script',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -269,26 +321,24 @@ $('device-editor-save').addEventListener('click',async()=>{
   } finally {
     editorBusy = false;
     editorText.readOnly = false;
-    select.disabled = false;
     $('device-editor-close').disabled = false;
-    setManagementButtons(false);
-    disableScriptActions(false);
-    editorButtons();
+    setNodeBusy(false);
   }
 });
 async function loadDeviceScript() {
   const select = $('device-script-node');
-  const name = select.value;
+  const device = selectedDevice();
+  const name = device?.name;
   const input = $('device-script-path');
   const message = $('device-script-result');
   const loading = ++scriptLoad;
-  disableScriptActions(true);
+  nodePathLoading = Boolean(device && !device.legacy_ssh);
+  syncNodeControls();
   clearDevicePreview();
   input.value = '';
   input.placeholder = '';
   message.textContent = name ? '正在读取节点配置…' : '';
   if (!name) return;
-  const device = selectedDevice();
   if (device?.legacy_ssh) {
     input.value = device.bat;
     message.textContent = '此 Windows 节点使用 SSH/BAT。安装并激活节点包后可管理路径和推送更新。';
@@ -299,29 +349,24 @@ async function loadDeviceScript() {
     if (loading !== scriptLoad) return;
     input.value = result.path;
     input.placeholder = result.default;
-    disableScriptActions(false);
     message.textContent = '当前路径：'+(result.path || result.default);
   } catch (error) {
     if (loading === scriptLoad) {
       input.placeholder = device?.platform === 'win' ? 'C:\\UPS-Node\\safe_shutdown.bat' : '/opt/ups-node/safe_shutdown.sh';
-      disableScriptActions(false);
       message.textContent = '读取当前配置失败：'+error.message;
+    }
+  } finally {
+    if (loading === scriptLoad && select.value === name) {
+      nodePathLoading = false;
+      syncNodeControls();
     }
   }
 }
-function setManagementButtons(busy) {
-  const device = selectedDevice();
-  $('device-check').disabled = busy || !device;
-  $('device-update').disabled = busy || !device || device.legacy_ssh;
-  $('device-bundle').disabled = busy || !device || device.legacy_ssh;
-}
 async function downloadSelectedBundle() {
   const device = selectedDevice();
-  const select = $('device-script-node');
   const message = $('device-management-result');
-  if (!device) return;
-  select.disabled = true;
-  setManagementButtons(true);
+  if (nodeBusy || !device || device.legacy_ssh) return;
+  setNodeBusy(true);
   message.textContent = '正在生成节点部署包…';
   try {
     const response = await fetch('/api/device-bundle',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -339,8 +384,7 @@ async function downloadSelectedBundle() {
   } catch(error) {
     message.textContent = error.message;
   } finally {
-    select.disabled = false;
-    setManagementButtons(false);
+    setNodeBusy(false);
   }
 }
 async function checkSelected(name) {
@@ -349,16 +393,11 @@ async function checkSelected(name) {
   return (result.ok?'SSH 与脚本检查通过 · ':'SSH 或脚本检查失败 · ')+result.detail;
 }
 async function manageSelected(update) {
-  const select = $('device-script-node');
   const device = selectedDevice();
-  if (!device) return;
+  if (nodeBusy || !device || (update && device.legacy_ssh)) return;
   if (update && !window.confirm('向「'+device.name+'」推送签名执行器更新？')) return;
   const message = $('device-management-result');
-  select.disabled = true;
-  setManagementButtons(true);
-  const pathDisabled = $('device-script-path').disabled;
-  let refreshed = false;
-  disableScriptActions(true);
+  setNodeBusy(true);
   message.textContent = update ? '正在向节点推送签名更新…' : '正在验证 SSH 登录与脚本…';
   try {
     if (update) {
@@ -367,16 +406,13 @@ async function manageSelected(update) {
       const outcome = await checkSelected(device.name).catch(error=>'刷新检查结果失败 · '+error.message);
       message.textContent += ' · '+outcome;
       await loadDeviceScript();
-      refreshed = true;
     } else {
       message.textContent = await checkSelected(device.name);
     }
   } catch (error) {
     message.textContent = error.message;
   } finally {
-    select.disabled = false;
-    setManagementButtons(false);
-    if (!refreshed) disableScriptActions(pathDisabled);
+    setNodeBusy(false);
   }
 }
 $('device-check').addEventListener('click', ()=>manageSelected(false));
@@ -389,22 +425,19 @@ $('device-script-node').addEventListener('change', ()=>{
   }
   closeEditor();
   $('device-management-result').textContent = '';
-  setManagementButtons(false);
   loadDeviceScript();
 });
 $('device-script-path').addEventListener('input', ()=>{clearDevicePreview();editorButtons();});
 $('device-script-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const select = $('device-script-node');
   const input = $('device-script-path');
   const message = $('device-script-result');
-  if (!select.value || input.disabled) return;
+  const device = selectedDevice();
+  if (!device || input.disabled) return;
   const operation = event.submitter?.value || 'test';
   if (operation === 'read' && dirtyScript() && !confirm('放弃当前草稿并重新打开脚本？')) return;
-  const request = {device: select.value, path: input.value, operation};
-  select.disabled = true;
-  setManagementButtons(true);
-  disableScriptActions(true);
+  const request = {device: device.name, path: input.value, operation};
+  setNodeBusy(true);
   clearDevicePreview();
   message.textContent = '正在联系节点…';
   try {
@@ -427,9 +460,7 @@ $('device-script-form').addEventListener('submit', async event => {
   } catch (error) {
     message.textContent = error.message;
   } finally {
-    select.disabled = false;
-    setManagementButtons(false);
-    disableScriptActions(false);
+    setNodeBusy(false);
   }
 });
 function renderPlanSettings(p) {
